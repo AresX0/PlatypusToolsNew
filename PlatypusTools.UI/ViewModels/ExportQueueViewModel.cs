@@ -12,18 +12,34 @@ namespace PlatypusTools.UI.ViewModels
     /// </summary>
     public class ExportQueueViewModel : BindableBase
     {
-        private readonly ExportQueueService _exportQueue = ExportQueueService.Instance;
+        private readonly ExportQueueService _exportQueue;
+        private readonly System.Windows.Threading.Dispatcher _dispatcher;
         private string _statusMessage = "Ready";
         private bool _isSchedulingEnabled;
         private DateTime _scheduledTime = DateTime.Now.AddHours(1);
         private string _selectedPresetCategory = "All";
 
         public ExportQueueViewModel()
+            : this(ExportQueueService.Instance,
+                System.Windows.Application.Current?.Dispatcher ?? System.Windows.Threading.Dispatcher.CurrentDispatcher)
         {
+        }
+
+        internal ExportQueueViewModel(ExportQueueService exportQueue, System.Windows.Threading.Dispatcher dispatcher)
+        {
+            _exportQueue = exportQueue;
+            _dispatcher = dispatcher;
             _exportQueue.JobStarted += (s, j) => StatusMessage = $"Started: {j.Name}";
             _exportQueue.JobCompleted += (s, j) => StatusMessage = $"Completed: {j.Name}";
             _exportQueue.JobFailed += (s, j) => StatusMessage = $"Failed: {j.Name} - {j.ErrorMessage}";
-            _exportQueue.QueueCompleted += (s, e) => StatusMessage = "All exports completed!";
+            _exportQueue.QueueCompleted += (s, e) =>
+            {
+                var cancelled = Jobs.Count(job => job.Status == ExportJobStatus.Cancelled);
+                StatusMessage = _exportQueue.PendingJobs > 0
+                    ? $"Processing stopped; {_exportQueue.PendingJobs} job(s) remain queued."
+                    : $"Exports finished: {_exportQueue.CompletedJobs} completed, {_exportQueue.FailedJobs} failed, {cancelled} cancelled.";
+                RefreshCounts();
+            };
         }
 
         #region Properties
@@ -90,13 +106,15 @@ namespace PlatypusTools.UI.ViewModels
                 return;
             }
 
-            _ = _exportQueue.StartProcessingAsync();
+            CancelScheduledExport();
             StatusMessage = "Processing started...";
+            _ = _exportQueue.StartProcessingAsync();
             RefreshCounts();
         }
 
         public void StopProcessing()
         {
+            CancelScheduledExport();
             _exportQueue.StopProcessing();
             StatusMessage = "Processing stopped.";
             RefreshCounts();
@@ -147,26 +165,37 @@ namespace PlatypusTools.UI.ViewModels
         #region Scheduling
 
         private System.Threading.Timer? _scheduleTimer;
+        private int _scheduleVersion;
+
+        private void CancelScheduledExport()
+        {
+            _scheduleVersion++;
+            _scheduleTimer?.Dispose();
+            _scheduleTimer = null;
+        }
 
         private void ScheduleExport()
         {
+            CancelScheduledExport();
             var delay = ScheduledTime - DateTime.Now;
             if (delay <= TimeSpan.Zero)
             {
-                _ = _exportQueue.StartProcessingAsync();
                 StatusMessage = "Processing started immediately (scheduled time already passed).";
+                _ = _exportQueue.StartProcessingAsync();
                 return;
             }
 
-            _scheduleTimer?.Dispose();
+            var scheduleVersion = _scheduleVersion;
             _scheduleTimer = new System.Threading.Timer(_ =>
             {
-                System.Windows.Application.Current?.Dispatcher?.Invoke(() =>
+                _dispatcher.BeginInvoke(new Action(() =>
                 {
-                    _ = _exportQueue.StartProcessingAsync();
+                    if (scheduleVersion != _scheduleVersion) return;
+                    CancelScheduledExport();
                     StatusMessage = "Scheduled export started!";
+                    _ = _exportQueue.StartProcessingAsync();
                     RefreshCounts();
-                });
+                }));
             }, null, delay, System.Threading.Timeout.InfiniteTimeSpan);
 
             StatusMessage = $"Export scheduled for {ScheduledTime:yyyy-MM-dd HH:mm}";

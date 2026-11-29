@@ -439,6 +439,7 @@ namespace PlatypusTools.Core.Services
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "FFmpeg", "bin", "ffmpeg.exe"),
                 Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe"),
                 Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe"),
+                FFmpegService.BundledToolPath("ffmpeg.exe"),
             };
 
             foreach (var path in commonPaths)

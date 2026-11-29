@@ -112,6 +112,14 @@
                  Guid="A3B4C5D6-E7F8-4A9B-9C0D-3E4F5A6B7C8A">
         <File Id="media_ffmpeg_license" Source="..\Tools\ffmpeg\LICENSE.txt" KeyPath="yes" />
       </Component>
+      <Component Id="MediaFFmpegSourceNotice" Directory="FFmpegFolder"
+                 Guid="DE71BF32-DE71-4696-9C00-49177F46ED8C">
+        <File Id="media_ffmpeg_source_notice" Source="..\scripts\ffmpeg\SOURCE.txt" Name="SOURCE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="MediaFFmpegThirdPartyNotices" Directory="FFmpegFolder"
+                 Guid="E5244B25-0DDA-49E2-B220-05DA3D13A03F">
+        <File Id="media_ffmpeg_notices" Source="..\Tools\ffmpeg\THIRD_PARTY_NOTICES.zip" KeyPath="yes" />
+      </Component>
 
       <Component Id="MediaFontMonofonto" Directory="AppFontsFolder"
                  Guid="B0C1D2E3-F4A5-4B6C-9D7E-0F1A2B3C4D5E">

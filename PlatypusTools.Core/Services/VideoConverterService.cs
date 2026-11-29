@@ -224,7 +224,8 @@ namespace PlatypusTools.Core.Services
             }
             catch { }
 
-            return "ffmpeg"; // Fallback to PATH
+            var bundled = FFmpegService.BundledToolPath("ffmpeg.exe");
+            return File.Exists(bundled) ? bundled : "ffmpeg";
         }
 
         public bool IsFFmpegAvailable()

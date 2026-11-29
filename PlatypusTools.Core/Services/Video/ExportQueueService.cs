@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PlatypusTools.Core.Models;
+using CoreFFmpegService = PlatypusTools.Core.Services.FFmpegService;
+using CoreFFprobeService = PlatypusTools.Core.Services.FFprobeService;
 
 namespace PlatypusTools.Core.Services.Video
 {
@@ -209,7 +214,11 @@ namespace PlatypusTools.Core.Services.Video
 
         private readonly ObservableCollection<ExportJob> _queue = new();
         private readonly List<ExportPreset> _presets = new();
+        private readonly string? _ffmpegPath;
+        private readonly string? _ffprobePath;
         private CancellationTokenSource? _cts;
+        private CancellationTokenSource? _activeJobCts;
+        private string? _activeJobId;
         private bool _isProcessing;
         private int _maxConcurrentJobs = 1;
         private readonly object _lock = new();
@@ -221,8 +230,13 @@ namespace PlatypusTools.Core.Services.Video
         public event EventHandler<double>? ProgressChanged;
         public event EventHandler? QueueCompleted;
 
-        private ExportQueueService()
+        /// <summary>
+        /// Creates a queue with optional explicit paths to FFmpeg and ffprobe.
+        /// </summary>
+        public ExportQueueService(string? ffmpegPath = null, string? ffprobePath = null)
         {
+            _ffmpegPath = ffmpegPath;
+            _ffprobePath = ffprobePath;
             LoadBuiltInPresets();
         }
 
@@ -405,11 +419,12 @@ namespace PlatypusTools.Core.Services.Video
             if (IsProcessing) return;
 
             IsProcessing = true;
-            _cts = new CancellationTokenSource();
+            using var queueCts = new CancellationTokenSource();
+            _cts = queueCts;
 
             try
             {
-                while (PendingJobs > 0 && !_cts.Token.IsCancellationRequested)
+                while (PendingJobs > 0 && !queueCts.Token.IsCancellationRequested)
                 {
                     // Get next job (highest priority first)
                     ExportJob? nextJob;
@@ -424,10 +439,8 @@ namespace PlatypusTools.Core.Services.Video
 
                     if (nextJob == null) break;
 
-                    await ProcessJobAsync(nextJob, _cts.Token);
+                    await ProcessJobAsync(nextJob, queueCts.Token);
                 }
-
-                QueueCompleted?.Invoke(this, EventArgs.Empty);
             }
             catch (OperationCanceledException)
             {
@@ -435,7 +448,9 @@ namespace PlatypusTools.Core.Services.Video
             }
             finally
             {
+                _cts = null;
                 IsProcessing = false;
+                QueueCompleted?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -452,6 +467,7 @@ namespace PlatypusTools.Core.Services.Video
         /// </summary>
         public void CancelJob(string jobId)
         {
+            ExportJob? cancelled = null;
             lock (_lock)
             {
                 var job = _queue.FirstOrDefault(j => j.Id == jobId);
@@ -459,71 +475,171 @@ namespace PlatypusTools.Core.Services.Video
                 {
                     job.Status = ExportJobStatus.Cancelled;
                     job.StatusMessage = "Cancelled by user";
-                    JobCancelled?.Invoke(this, job);
+                    job.CompletedAt = DateTime.Now;
+                    if (_activeJobId == job.Id)
+                        _activeJobCts?.Cancel();
+                    cancelled = job;
                 }
+            }
+            if (cancelled != null)
+            {
+                OnPropertyChanged(nameof(PendingJobs));
+                OnPropertyChanged(nameof(ActiveJobs));
+                JobCancelled?.Invoke(this, cancelled);
             }
         }
 
         private async Task ProcessJobAsync(ExportJob job, CancellationToken cancellationToken)
         {
-            job.Status = ExportJobStatus.Preparing;
-            job.StatusMessage = "Preparing...";
-            job.StartedAt = DateTime.Now;
-            JobStarted?.Invoke(this, job);
+            using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lock (_lock)
+            {
+                if (job.Status != ExportJobStatus.Queued) return;
+                _activeJobId = job.Id;
+                _activeJobCts = jobCts;
+                job.Status = ExportJobStatus.Preparing;
+                job.StatusMessage = "Preparing...";
+                job.StartedAt = DateTime.Now;
+            }
 
+            string? stagingDirectory = null;
             try
             {
-                // Simulate export process (in real implementation, call FFmpegService)
+                JobStarted?.Invoke(this, job);
+                jobCts.Token.ThrowIfCancellationRequested();
+
+                var source = Path.GetFullPath(job.ProjectPath);
+                if (!File.Exists(source))
+                    throw new FileNotFoundException("The export source file was not found.", source);
+
+                var preset = job.Preset ?? ExportPresets.GetByName("Default")
+                    ?? throw new InvalidOperationException("The default export preset is unavailable.");
+                var output = Path.GetFullPath(job.OutputPath);
+                if (!Path.GetExtension(output).Equals($".{preset.Extension}", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"The {preset.Name} preset requires a .{preset.Extension} output file.");
+                if (string.Equals(source, output, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The export output must not be the source file.");
+                if (preset.IsImageSequence &&
+                    Regex.Matches(Path.GetFileName(output), @"%(?:0[1-9]\d*)?d").Count != 1)
+                    throw new InvalidOperationException("Image sequence output must contain one numbered pattern, such as %06d.");
+                if (preset.MaxDuration.HasValue && preset.MaxDuration.Value <= TimeSpan.Zero)
+                    throw new InvalidOperationException("The preset's maximum duration must be positive.");
+
+                var outputDirectory = Path.GetDirectoryName(output);
+                if (string.IsNullOrEmpty(outputDirectory) || !Directory.Exists(outputDirectory))
+                    throw new DirectoryNotFoundException("The export output directory does not exist.");
+
+                var bundledFfmpeg = CoreFFmpegService.BundledToolPath("ffmpeg.exe");
+                var ffmpeg = _ffmpegPath ?? (File.Exists(bundledFfmpeg)
+                    ? bundledFfmpeg
+                    : CoreFFmpegService.FindFfmpeg());
+                if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg))
+                    throw new InvalidOperationException("FFmpeg was not found. Install the bundled tools or configure an executable path.");
+
+                var ffprobe = _ffprobePath;
+                if (ffprobe == null)
+                {
+                    var sibling = Path.Combine(Path.GetDirectoryName(ffmpeg) ?? "", "ffprobe.exe");
+                    ffprobe = File.Exists(sibling) ? sibling : CoreFFprobeService.FindFfprobe();
+                }
+                if (string.IsNullOrWhiteSpace(ffprobe) || !File.Exists(ffprobe))
+                    throw new InvalidOperationException("FFprobe was not found. Install the bundled tools or configure an executable path.");
+
+                var input = await ProbeInputAsync(source, ffprobe, jobCts.Token);
+                if (!string.IsNullOrEmpty(preset.VideoCodec) && (!input.HasVideo || input.Width < 2 || input.Height < 2))
+                    throw new InvalidOperationException("The source does not contain a video stream with valid dimensions.");
+                if (string.IsNullOrEmpty(preset.VideoCodec) && !string.IsNullOrEmpty(preset.AudioCodec) && !input.HasAudio)
+                    throw new InvalidOperationException("The source does not contain an audio stream.");
+
+                var duration = input.Duration;
+                if (preset.MaxDuration.HasValue &&
+                    (duration <= TimeSpan.Zero || preset.MaxDuration.Value < duration))
+                    duration = preset.MaxDuration.Value;
+
+                stagingDirectory = Path.Combine(outputDirectory, $".platypus-export-{Guid.NewGuid():N}");
+                var stagingOutputDirectory = Path.Combine(stagingDirectory, "output");
+                Directory.CreateDirectory(stagingOutputDirectory);
+                var stagingOutput = Path.Combine(stagingOutputDirectory, Path.GetFileName(output));
+                var passLog = Path.Combine(stagingDirectory, "pass");
+                job.TotalPasses = preset.TwoPass ? 2 : 1;
                 job.Status = ExportJobStatus.Encoding;
-                
+
                 for (int pass = 1; pass <= job.TotalPasses; pass++)
                 {
+                    jobCts.Token.ThrowIfCancellationRequested();
                     job.PassNumber = pass;
                     job.StatusMessage = job.TotalPasses > 1 
                         ? $"Encoding (Pass {pass}/{job.TotalPasses})..."
                         : "Encoding...";
 
-                    // Simulate progress
-                    for (int i = 0; i <= 100; i++)
+                    var currentPass = pass;
+                    var progress = new Progress<string>(line =>
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        
-                        if (job.Status == ExportJobStatus.Cancelled)
-                            throw new OperationCanceledException();
-
-                        job.Progress = i;
-                        var elapsed = DateTime.Now - job.StartedAt!.Value;
-                        if (i > 0)
+                        if (job.Status != ExportJobStatus.Encoding || job.PassNumber != currentPass ||
+                            !line.StartsWith("out_time=", StringComparison.OrdinalIgnoreCase))
+                            return;
+                        var fraction = Services.FFmpegProgressParser.ParseProgressLine(line, duration);
+                        if (!fraction.HasValue) return;
+                        job.Progress = Math.Clamp(((currentPass - 1 + fraction.Value) / job.TotalPasses) * 100, 0, 99.9);
+                        if (job.Progress >= 0.1 && job.StartedAt.HasValue)
                         {
-                            var estimatedTotal = TimeSpan.FromTicks((long)(elapsed.Ticks / (i / 100.0)));
+                            var elapsed = DateTime.Now - job.StartedAt.Value;
+                            var estimatedTotal = TimeSpan.FromTicks((long)(elapsed.Ticks / (job.Progress / 100.0)));
                             job.EstimatedTimeRemaining = estimatedTotal - elapsed;
                         }
-
                         OnPropertyChanged(nameof(OverallProgress));
                         ProgressChanged?.Invoke(this, OverallProgress);
-                        
-                        await Task.Delay(50, cancellationToken); // Simulate work
-                    }
+                    });
+                    var firstPass = preset.TwoPass && pass == 1;
+                    var options = "-progress pipe:1 -nostats";
+                    if (preset.IsImageSequence) options += " -start_number 1";
+                    if (preset.TwoPass)
+                        options += $" -pass {pass} -passlogfile \"{passLog}\"";
+                    if (firstPass) options += " -an -f null";
+
+                    var target = firstPass ? "NUL" : stagingOutput;
+                    var args = $"-hide_banner -loglevel error -nostdin -i \"{source}\" " +
+                        preset.BuildFFmpegArgs(input.Width, input.Height, target, options);
+                    var result = await CoreFFmpegService.RunAsync(
+                        args, ffmpeg, progress, jobCts.Token, Timeout.Infinite);
+                    jobCts.Token.ThrowIfCancellationRequested();
+                    if (!result.Success)
+                        throw new InvalidOperationException(FormatProcessError("FFmpeg", result));
                 }
 
-                // Check output file
-                if (File.Exists(job.OutputPath))
+                var files = Directory.GetFiles(stagingOutputDirectory);
+                if (files.Length == 0 || files.Any(file => new FileInfo(file).Length == 0))
+                    throw new InvalidOperationException("FFmpeg did not create a valid output file.");
+                if (!preset.IsImageSequence && (files.Length != 1 || !File.Exists(stagingOutput)))
+                    throw new InvalidOperationException("FFmpeg did not create the expected output file.");
+                if (files.Any(file => string.Equals(source,
+                    Path.Combine(outputDirectory, Path.GetFileName(file)), StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("An export output would overwrite the source file.");
+
+                var outputSize = files.Sum(file => new FileInfo(file).Length);
+                lock (_lock)
                 {
-                    job.OutputFileSize = new FileInfo(job.OutputPath).Length;
+                    jobCts.Token.ThrowIfCancellationRequested();
+                    foreach (var file in files)
+                        File.Move(file, Path.Combine(outputDirectory, Path.GetFileName(file)), true);
+                    job.OutputFileSize = outputSize;
+                    job.Status = ExportJobStatus.Completed;
+                    job.StatusMessage = "Completed";
+                    job.CompletedAt = DateTime.Now;
+                    job.Progress = 100;
+                    job.EstimatedTimeRemaining = TimeSpan.Zero;
                 }
-
-                job.Status = ExportJobStatus.Completed;
-                job.StatusMessage = "Completed";
-                job.CompletedAt = DateTime.Now;
-                job.Progress = 100;
                 JobCompleted?.Invoke(this, job);
             }
             catch (OperationCanceledException)
             {
-                job.Status = ExportJobStatus.Cancelled;
-                job.StatusMessage = "Cancelled";
-                job.CompletedAt = DateTime.Now;
-                JobCancelled?.Invoke(this, job);
+                if (job.Status != ExportJobStatus.Cancelled)
+                {
+                    job.Status = ExportJobStatus.Cancelled;
+                    job.StatusMessage = "Cancelled";
+                    job.CompletedAt = DateTime.Now;
+                    JobCancelled?.Invoke(this, job);
+                }
             }
             catch (Exception ex)
             {
@@ -533,11 +649,68 @@ namespace PlatypusTools.Core.Services.Video
                 job.CompletedAt = DateTime.Now;
                 JobFailed?.Invoke(this, job);
             }
+            finally
+            {
+                lock (_lock)
+                {
+                    _activeJobCts = null;
+                    _activeJobId = null;
+                }
+                if (stagingDirectory != null && Directory.Exists(stagingDirectory))
+                {
+                    try { Directory.Delete(stagingDirectory, true); }
+                    catch (IOException ex) { Services.ServiceLogger.Log($"[ExportQueue] Could not clean temporary files: {ex.Message}"); }
+                    catch (UnauthorizedAccessException ex) { Services.ServiceLogger.Log($"[ExportQueue] Could not clean temporary files: {ex.Message}"); }
+                }
+            }
 
             OnPropertyChanged(nameof(CompletedJobs));
             OnPropertyChanged(nameof(FailedJobs));
             OnPropertyChanged(nameof(PendingJobs));
             OnPropertyChanged(nameof(ActiveJobs));
+        }
+
+        private static async Task<(int Width, int Height, TimeSpan Duration, bool HasVideo, bool HasAudio)> ProbeInputAsync(
+            string source, string ffprobe, CancellationToken cancellationToken)
+        {
+            var args = $"-v error -show_entries format=duration:stream=codec_type,width,height -of json \"{source}\"";
+            var result = await CoreFFmpegService.RunAsync(args, ffprobe, null, cancellationToken, 30000);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!result.Success)
+                throw new InvalidOperationException(FormatProcessError("FFprobe", result));
+
+            using var document = JsonDocument.Parse(result.StdOut);
+            if (!document.RootElement.TryGetProperty("streams", out var streams) || streams.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("FFprobe did not return media streams.");
+
+            var width = 0;
+            var height = 0;
+            var hasVideo = false;
+            var hasAudio = false;
+            foreach (var stream in streams.EnumerateArray())
+            {
+                if (!stream.TryGetProperty("codec_type", out var type)) continue;
+                if (type.GetString() == "audio") hasAudio = true;
+                if (type.GetString() != "video" || hasVideo) continue;
+                hasVideo = true;
+                if (stream.TryGetProperty("width", out var w)) w.TryGetInt32(out width);
+                if (stream.TryGetProperty("height", out var h)) h.TryGetInt32(out height);
+            }
+
+            var duration = TimeSpan.Zero;
+            if (document.RootElement.TryGetProperty("format", out var format) &&
+                format.TryGetProperty("duration", out var value) &&
+                double.TryParse(value.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
+                seconds > 0 && seconds < TimeSpan.MaxValue.TotalSeconds)
+                duration = TimeSpan.FromSeconds(seconds);
+            return (width, height, duration, hasVideo, hasAudio);
+        }
+
+        private static string FormatProcessError(string name, Services.FFmpegResult result)
+        {
+            var details = result.StdErr.Trim();
+            if (details.Length > 3000) details = details[^3000..];
+            return $"{name} failed (exit code {result.ExitCode}). {details}";
         }
 
         #endregion

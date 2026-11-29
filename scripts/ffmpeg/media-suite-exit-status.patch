@@ -1,0 +1,14 @@
+diff --git a/media-autobuild_suite.bat b/media-autobuild_suite.bat
+--- a/media-autobuild_suite.bat
++++ b/media-autobuild_suite.bat
+@@ -1961,8 +1961,9 @@ if %noMintty%==y (
+     /usr/bin/bash ^
+     --login /build/media-suite_compile.sh %compileArgs%
+ )
++set "suite_status=%ERRORLEVEL%"
+ color
+-exit /B %ERRORLEVEL%
++exit /B %suite_status%
+ endlocal
+ goto :EOF
+ 

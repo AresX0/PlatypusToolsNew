@@ -17,6 +17,9 @@ namespace PlatypusTools.Core.Services
 
     public static class FFmpegService
     {
+        internal static string BundledToolPath(string executableName) =>
+            Path.Combine(AppContext.BaseDirectory, "Tools", "ffmpeg", executableName);
+
         public static string? FindFfmpeg(string? toolsFolder = null)
         {
             toolsFolder = toolsFolder ?? string.Empty;
@@ -35,7 +38,7 @@ namespace PlatypusTools.Core.Services
             var searchPaths = new[]
             {
                 Path.Combine(appPath, "Tools", "ffmpeg.exe"),
-                Path.Combine(appPath, "Tools", "ffmpeg", "ffmpeg.exe"),  // MSI installs here
+                BundledToolPath("ffmpeg.exe"),
                 Path.Combine(appPath, "ffmpeg.exe"),
                 Path.Combine(appPath, "ffmpeg", "ffmpeg.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PlatypusTools", "Tools", "ffmpeg", "ffmpeg.exe"),

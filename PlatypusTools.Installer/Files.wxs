@@ -72,6 +72,14 @@
         <File Id="FFmpegLICENSE.txt" Source="..\Tools\ffmpeg\LICENSE.txt" KeyPath="yes" />
       </Component>
 
+      <Component Id="FFmpegSourceNotice" Directory="FFmpegFolder" Guid="6931BA58-8C96-43DA-B15B-E0579E627B5B">
+        <File Id="FFmpegSOURCE.txt" Source="..\scripts\ffmpeg\SOURCE.txt" Name="SOURCE.txt" KeyPath="yes" />
+      </Component>
+
+      <Component Id="FFmpegThirdPartyNotices" Directory="FFmpegFolder" Guid="D680CA16-11E1-43EB-A245-7426B28B68B8">
+        <File Id="FFmpegNotices.zip" Source="..\Tools\ffmpeg\THIRD_PARTY_NOTICES.zip" KeyPath="yes" />
+      </Component>
+
       <!-- ExifTool - bundled executable (installed flat in Tools folder) -->
       <Component Id="ExifToolExe" Directory="ToolsFolder" Guid="C5D6E7F8-A9B0-4C5D-9E8F-5A6B7C8D9E0F">
         <File Id="exiftool.exe" Source="..\Tools\exiftool\exiftool.exe" KeyPath="yes" />

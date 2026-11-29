@@ -1,0 +1,10 @@
+The FFmpeg programs in this directory are distributed under the GNU GPL,
+version 3. See LICENSE.txt and THIRD_PARTY_NOTICES.zip for license texts.
+
+The corresponding source, linked-library sources, and build materials are
+available with the matching PlatypusTools release:
+https://github.com/AresX0/PlatypusToolsNew/releases
+
+Select the release matching your installed PlatypusTools version and download
+all FFmpeg source assets. Build and verification instructions are also in the
+repository under scripts\ffmpeg\README.md.

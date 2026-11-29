@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace PlatypusTools.Core.Services.Video
@@ -639,6 +640,11 @@ namespace PlatypusTools.Core.Services.Video
         /// </summary>
         public string BuildFFmpegArgs(int sourceWidth, int sourceHeight, string outputPath)
         {
+            return BuildFFmpegArgs(sourceWidth, sourceHeight, outputPath, null);
+        }
+
+        internal string BuildFFmpegArgs(int sourceWidth, int sourceHeight, string outputPath, string? additionalOptions)
+        {
             var args = new List<string>();
 
             // Video codec
@@ -656,7 +662,7 @@ namespace PlatypusTools.Core.Services.Video
 
                 // Frame rate
                 if (FrameRate.HasValue)
-                    args.Add($"-r {FrameRate}");
+                    args.Add($"-r {FrameRate.Value.ToString(CultureInfo.InvariantCulture)}");
 
                 // Quality settings
                 if (!string.IsNullOrEmpty(VideoBitrate))
@@ -680,7 +686,7 @@ namespace PlatypusTools.Core.Services.Video
             }
 
             // Audio codec
-            if (!string.IsNullOrEmpty(AudioCodec))
+            if (!IsImageSequence && !string.IsNullOrEmpty(AudioCodec))
             {
                 args.Add($"-c:a {AudioCodec}");
                 
@@ -698,6 +704,12 @@ namespace PlatypusTools.Core.Services.Video
             // Extra params
             if (!string.IsNullOrEmpty(ExtraParams))
                 args.Add(ExtraParams);
+
+            if (MaxDuration.HasValue)
+                args.Add($"-t {MaxDuration.Value.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}");
+
+            if (!string.IsNullOrWhiteSpace(additionalOptions))
+                args.Add(additionalOptions);
 
             // Output
             args.Add($"-y \"{outputPath}\"");

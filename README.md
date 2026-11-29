@@ -22,6 +22,13 @@ A comprehensive Windows system utility combining file management, media conversi
   - Interactive viewport with mouse controls
   - Automatic image tracing for embedded raster SVGs
 - **Video Converter** - Convert video formats with FFmpeg
+- **Export Queue** - Encode queued media using the selected preset. Output
+  extensions must match the preset; image sequences use a numbered pattern such
+  as `frames_%06d.png`. Existing outputs are replaced after encoding succeeds;
+  failed or cancelled encodes leave existing files intact. A file-move error
+  can leave an image sequence partially updated, and older frames not generated
+  by the new export are not deleted. Hardware presets require a compatible GPU
+  and driver. Stop cancels an active export or a pending scheduled start.
 - **Screen Recorder** - Record your screen to video:
   - Multiple codecs: H.264, H.265, VP9
   - Configurable frame rate (15-60 FPS)
@@ -109,9 +116,13 @@ PlatypusTools requires the following external tools to be installed on your syst
 
 ### Required Tools
 - **FFmpeg** - Video/audio conversion and processing
+  - The MSI bundles FFmpeg, ffprobe, and ffplay in `Tools\ffmpeg`.
+  - Normal HLS playlists remain supported; the obsolete `hls+http(s)` URL syntax
+    is no longer available in the security-updated FFmpeg bundle.
   - Download: https://ffmpeg.org/download.html
   - Windows: https://www.gyan.dev/ffmpeg/builds/
-  - Add to PATH or place in `Tools/` folder
+  - For other installations, add them to PATH or place them in the `Tools` folder.
+  - Release maintainers: read the [FFmpeg build and source guide](scripts/ffmpeg/README.md).
 
 - **ExifTool** - Metadata reading and writing
   - Download: https://exiftool.org/

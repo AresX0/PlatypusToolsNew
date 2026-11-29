@@ -935,7 +935,8 @@ namespace PlatypusTools.Core.Services
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tools", "ffmpeg.exe"),
                 @"C:\ffmpeg\bin\ffmpeg.exe",
                 @"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-                "ffmpeg" // System PATH
+                "ffmpeg", // System PATH
+                FFmpegService.BundledToolPath("ffmpeg.exe")
             };
 
             foreach (var path in paths)
@@ -978,7 +979,8 @@ namespace PlatypusTools.Core.Services
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tools", "ffprobe.exe"),
                 @"C:\ffmpeg\bin\ffprobe.exe",
                 @"C:\Program Files\ffmpeg\bin\ffprobe.exe",
-                "ffprobe" // System PATH
+                "ffprobe", // System PATH
+                FFmpegService.BundledToolPath("ffprobe.exe")
             };
 
             foreach (var path in paths)

@@ -45,11 +45,13 @@ SOFTWARE.
 
 **Website:** https://ffmpeg.org
 
-**License:** LGPL 2.1+ / GPL 2+ (depending on build configuration)
+**License:** GPLv3 for the bundled build
 
-Gyan static Windows builds are GPLv3. Redistributors must provide the
-corresponding source for the exact build, including its linked libraries and
-build materials; the GPLv3 license text accompanies the bundled executables.
+The bundled FFmpeg, ffprobe, and ffplay are built from source with GPLv3
+configuration. Their license text, corresponding-source location, and
+third-party notices accompany the executables in `Tools\ffmpeg`. The exact
+source, linked-library sources, and build materials are distributed with the
+release. See the [FFmpeg build and source guide](scripts/ffmpeg/README.md).
 
 **FFmpeg notice for LGPL builds:**
 

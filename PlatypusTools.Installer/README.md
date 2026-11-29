@@ -39,6 +39,7 @@ This script:
 - Visual Studio 2022 or higher (recommended)
 - FFmpeg files in `Tools\ffmpeg` and ExifTool files in `Tools\exiftool`, including
   the `exiftool_files` directory. These tool directories are not tracked by Git.
+  For release builds, follow the [FFmpeg build and source guide](../scripts/ffmpeg/README.md).
 - A valid Six Labors license file, configured locally before the build:
 
   ```powershell

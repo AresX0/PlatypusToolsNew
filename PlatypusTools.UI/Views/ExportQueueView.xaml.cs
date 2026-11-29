@@ -11,6 +11,7 @@ namespace PlatypusTools.UI.Views
     public partial class ExportQueueView : UserControl
     {
         private ExportQueueViewModel ViewModel => (ExportQueueViewModel)DataContext;
+        private string? _suggestedOutputPath;
 
         public ExportQueueView()
         {
@@ -35,13 +36,30 @@ namespace PlatypusTools.UI.Views
                 foreach (var file in dlg.FileNames)
                 {
                     SourcePathBox.Text = file;
-                    var ext = System.IO.Path.GetExtension(file);
-                    var name = System.IO.Path.GetFileNameWithoutExtension(file);
-                    OutputPathBox.Text = System.IO.Path.Combine(
-                        System.IO.Path.GetDirectoryName(file) ?? "",
-                        $"{name}_export.mp4");
+                    _suggestedOutputPath = GetSuggestedOutputPath(file);
+                    OutputPathBox.Text = _suggestedOutputPath;
                 }
             }
+        }
+
+        private string GetSuggestedOutputPath(string source)
+        {
+            var preset = PresetCombo.SelectedItem as ExportPreset;
+            var name = System.IO.Path.GetFileNameWithoutExtension(source);
+            var suffix = preset?.IsImageSequence == true ? "_export_%06d" : "_export";
+            return System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(source) ?? "",
+                $"{name}{suffix}.{preset?.Extension ?? "mp4"}");
+        }
+
+        private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (OutputPathBox == null || SourcePathBox == null || _suggestedOutputPath == null ||
+                OutputPathBox.Text != _suggestedOutputPath)
+                return;
+
+            _suggestedOutputPath = GetSuggestedOutputPath(SourcePathBox.Text);
+            OutputPathBox.Text = _suggestedOutputPath;
         }
 
         private void ScheduleExport_Click(object sender, RoutedEventArgs e)

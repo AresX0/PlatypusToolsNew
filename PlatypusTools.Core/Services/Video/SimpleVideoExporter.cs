@@ -25,7 +25,7 @@ namespace PlatypusTools.Core.Services.Video
         /// <summary>
         /// Initializes a new SimpleVideoExporter with an optional FFmpeg path.
         /// </summary>
-        /// <param name="ffmpegPath">Path to FFmpeg executable. If null, attempts to find FFmpeg in PATH.</param>
+        /// <param name="ffmpegPath">Path to FFmpeg executable. If null, prefers the bundled executable before searching other locations.</param>
         /// <exception cref="InvalidOperationException">Thrown when FFmpeg cannot be found.</exception>
         public SimpleVideoExporter(string? ffmpegPath = null)
         {
@@ -38,6 +38,9 @@ namespace PlatypusTools.Core.Services.Video
 
         private static string? FindFFmpeg()
         {
+            var bundled = Services.FFmpegService.BundledToolPath("ffmpeg.exe");
+            if (File.Exists(bundled)) return bundled;
+
             // Check common locations - prioritize known Windows locations
             var paths = new[]
             {

@@ -107,7 +107,8 @@ namespace PlatypusTools.Core.Services.Video
                 if (File.Exists(candidate)) return candidate;
             }
 
-            return null;
+            var bundled = Services.FFmpegService.BundledToolPath("ffmpeg.exe");
+            return File.Exists(bundled) ? bundled : null;
         }
 
         /// <summary>
@@ -134,7 +135,8 @@ namespace PlatypusTools.Core.Services.Video
                 if (File.Exists(candidate)) return candidate;
             }
 
-            return null;
+            var bundled = Services.FFmpegService.BundledToolPath("ffplay.exe");
+            return File.Exists(bundled) ? bundled : null;
         }
 
         /// <summary>

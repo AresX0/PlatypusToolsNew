@@ -17,7 +17,16 @@ namespace PlatypusTools.Core.Services
                 if (File.Exists(candidate)) return candidate;
                 candidate = Path.Combine(toolsFolder, "ffprobe");
                 if (File.Exists(candidate)) return candidate;
+                candidate = Path.Combine(toolsFolder, "ffmpeg", "ffprobe.exe");
+                if (File.Exists(candidate)) return candidate;
+                candidate = Path.Combine(toolsFolder, "ffmpeg", "ffprobe");
+                if (File.Exists(candidate)) return candidate;
             }
+
+            var flatTools = Path.Combine(AppContext.BaseDirectory, "Tools", "ffprobe.exe");
+            if (File.Exists(flatTools)) return flatTools;
+            var bundled = FFmpegService.BundledToolPath("ffprobe.exe");
+            if (File.Exists(bundled)) return bundled;
 
             try
             {
