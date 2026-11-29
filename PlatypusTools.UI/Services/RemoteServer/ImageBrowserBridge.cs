@@ -15,11 +15,6 @@ namespace PlatypusTools.UI.Services.RemoteServer;
 /// </summary>
 public class ImageBrowserBridge : IImageBrowserBridge
 {
-    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".webp", ".ico"
-    };
-
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "PlatypusTools", "media_library_settings.json");
@@ -27,38 +22,37 @@ public class ImageBrowserBridge : IImageBrowserBridge
     public async Task<IEnumerable<string>> GetImageFoldersAsync()
     {
         var folders = await LoadLibraryFoldersAsync();
-        // Also add user's Pictures folder if not already present
-        var picturesPath = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        if (!string.IsNullOrEmpty(picturesPath) && Directory.Exists(picturesPath))
-        {
-            if (!folders.Any(f => f.Equals(picturesPath, StringComparison.OrdinalIgnoreCase)))
-            {
-                folders.Add(picturesPath);
-            }
-        }
         return folders.Where(Directory.Exists);
     }
 
     public async Task<ImageBrowseResultDto> GetImagesAsync(string? folder = null, int page = 0, int pageSize = 50, string? search = null)
     {
         var allImages = new List<ImageItemDto>();
+        var allowedRoots = (await GetImageFoldersAsync()).ToArray();
 
         IEnumerable<string> foldersToScan;
-        if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
+        if (!string.IsNullOrEmpty(folder))
         {
-            foldersToScan = new[] { folder };
+            foldersToScan = Directory.Exists(folder) && RemoteLibraryPathPolicy.IsWithinRoots(folder, allowedRoots)
+                ? new[] { folder } : Array.Empty<string>();
         }
         else
         {
-            foldersToScan = await GetImageFoldersAsync();
+            foldersToScan = allowedRoots.Where(root => RemoteLibraryPathPolicy.IsWithinRoots(root, allowedRoots));
         }
 
         foreach (var dir in foldersToScan)
         {
             try
             {
-                var files = Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories)
-                    .Where(f => ImageExtensions.Contains(Path.GetExtension(f)));
+                var files = Directory.EnumerateFiles(dir, "*.*", new EnumerationOptions
+                    {
+                        RecurseSubdirectories = true,
+                        AttributesToSkip = FileAttributes.ReparsePoint,
+                        IgnoreInaccessible = true
+                    })
+                    .Where(f => RemoteLibraryPathPolicy.IsImageFile(f)
+                        && RemoteLibraryPathPolicy.IsWithinRoots(f, allowedRoots));
 
                 foreach (var file in files)
                 {
@@ -110,7 +104,7 @@ public class ImageBrowserBridge : IImageBrowserBridge
     public async Task<byte[]?> GetThumbnailBytesAsync(string filePath, int size = 200)
     {
         if (!File.Exists(filePath)) return null;
-        if (!ImageExtensions.Contains(Path.GetExtension(filePath))) return null;
+        if (!RemoteLibraryPathPolicy.IsImageFile(filePath)) return null;
 
         try
         {
@@ -148,7 +142,7 @@ public class ImageBrowserBridge : IImageBrowserBridge
     public async Task<byte[]?> GetFullImageBytesAsync(string filePath)
     {
         if (!File.Exists(filePath)) return null;
-        if (!ImageExtensions.Contains(Path.GetExtension(filePath))) return null;
+        if (!RemoteLibraryPathPolicy.IsImageFile(filePath)) return null;
 
         try
         {

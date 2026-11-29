@@ -6,7 +6,6 @@
       <Directory Id="INSTALLFOLDER" Name="PlatypusTools">
         <Directory Id="ToolsFolder" Name="Tools">
           <Directory Id="FFmpegFolder" Name="ffmpeg" />
-          <!-- ExifTool installs flat into Tools folder, no subfolder needed -->
         </Directory>
         <Directory Id="DataFolder" Name="Data" />
         <Directory Id="LogsFolder" Name="Logs" />
@@ -49,7 +48,7 @@
                      Key="Software\PlatypusTools" 
                      Name="Version" 
                      Type="string" 
-                     Value="4.0.4.10" />
+                     Value="[ProductVersion]" />
     </Component>
   </Fragment>
 
@@ -81,6 +80,8 @@
       <Component Id="ExifToolReadme" Directory="ToolsFolder" Guid="E6F7A8B9-C0D1-4E5F-9A8B-7C8D9E0F1A2B">
         <File Id="ExifToolREADME.txt" Source="..\Tools\exiftool\README.txt" KeyPath="yes" />
       </Component>
+
+      <Files Include="..\Tools\exiftool\exiftool_files\**" Directory="ToolsFolder" Subdirectory="exiftool_files" />
 
       <!-- Theme Fonts - bundled for user installation -->
       <Component Id="FontKlingon" Directory="AppFontsFolder" Guid="A1B2C3D4-E5F6-4A5B-9C8D-0E1F2A3B4C5D">

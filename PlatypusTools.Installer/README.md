@@ -37,6 +37,13 @@ This script:
 - .NET 10 SDK
 - WiX Toolset v6.0.1 (installed via dotnet tool)
 - Visual Studio 2022 or higher (recommended)
+- FFmpeg files in `Tools\ffmpeg` and ExifTool files in `Tools\exiftool`, including
+  the `exiftool_files` directory. These tool directories are not tracked by Git.
+- A valid Six Labors license file, configured locally before the build:
+
+  ```powershell
+  $env:SixLaborsLicenseFile = 'C:\path\to\sixlabors.lic'
+  ```
 
 ## Building the Installer
 

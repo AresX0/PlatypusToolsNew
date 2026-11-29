@@ -8,12 +8,15 @@ namespace PlatypusTools.Remote.Server.Models;
 public class VaultUnlockRequest
 {
     public string MasterPassword { get; set; } = "";
+    public string? MfaCode { get; set; }
 }
 
 public class VaultStatusDto
 {
     public bool VaultExists { get; set; }
     public bool IsUnlocked { get; set; }
+    public bool MfaRequired { get; set; }
+    public bool MfaSupportedRemotely { get; set; } = true;
     public int ItemCount { get; set; }
     public int AuthenticatorCount { get; set; }
     public int FolderCount { get; set; }

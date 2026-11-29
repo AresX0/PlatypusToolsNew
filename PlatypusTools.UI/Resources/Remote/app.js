@@ -54,6 +54,7 @@ class PlatypusRemote {
         this.bindSwipeGestures();
         this.bindSleepTimer();
         this.setupInstallPrompt();
+        this.loadStreamQueue(); // Restore persisted phone queue from previous session
         await this.connect();
     }
 
@@ -625,6 +626,7 @@ class PlatypusRemote {
                 // Adjust current index if needed
                 if (idx < this.streamQueueIndex) this.streamQueueIndex--;
                 else if (idx === this.streamQueueIndex) this.streamQueueIndex = -1;
+                this.saveStreamQueue();
                 this.renderStreamQueue();
             });
         });
@@ -727,6 +729,22 @@ class PlatypusRemote {
     }
 
     async toggleShuffle() {
+        // Stream mode: shuffle the current phone queue in place (keep current track first)
+        if (this.mode === 'stream') {
+            if (this.streamQueue.length < 2) {
+                this.shuffleAllLibrary();
+                return;
+            }
+            const current = this.streamQueueIndex >= 0 ? this.streamQueue[this.streamQueueIndex] : null;
+            const rest = this.streamQueue.filter((_, i) => i !== this.streamQueueIndex);
+            this.shuffleArray(rest);
+            this.streamQueue = current ? [current, ...rest] : rest;
+            this.streamQueueIndex = current ? 0 : -1;
+            this.saveStreamQueue();
+            this.renderQueue();
+            this.showToast('🔀 Queue shuffled');
+            return;
+        }
         if (!this.isConnected) return;
         await this.connection.invoke('ToggleShuffle');
     }
@@ -743,6 +761,7 @@ class PlatypusRemote {
                 this.streamQueueIndex = index;
                 const item = this.streamQueue[index];
                 if (item?.filePath) this.playLocalAudio(item.filePath, item);
+                this.saveStreamQueue();
                 this.renderQueue(); // Update current highlight
             }
             return;
@@ -759,6 +778,7 @@ class PlatypusRemote {
             const item = this.streamQueue[this.streamQueueIndex];
             if (item?.filePath) {
                 this.playLocalAudio(item.filePath, item);
+                this.saveStreamQueue();
                 this.renderQueue();
             }
             return;
@@ -784,6 +804,7 @@ class PlatypusRemote {
             const item = this.streamQueue[this.streamQueueIndex];
             if (item?.filePath) {
                 this.playLocalAudio(item.filePath, item);
+                this.saveStreamQueue();
                 this.renderQueue();
             }
             return;
@@ -964,9 +985,20 @@ class PlatypusRemote {
                     <div class="title">${this.escapeHtml(item.title || item.fileName || 'Unknown')}</div>
                     <div class="subtitle">${this.escapeHtml(item.artist || 'Unknown Artist')}</div>
                 </div>
+                <button class="action addpl-btn" data-index="${index}" title="Add to playlist">➕</button>
                 <button class="action play-btn" data-path="${this.escapeHtml(item.filePath || '')}">▶️</button>
             </div>
         `).join('');
+
+        // Bind "add to playlist" buttons
+        this.elements.libraryList.querySelectorAll('.addpl-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const idx = parseInt(btn.dataset.index || '0');
+                const libraryItem = items[idx];
+                if (libraryItem) this.showAddToPlaylistSheet(libraryItem);
+            });
+        });
 
         // Bind play button click events - SYNC for mobile audio
         this.elements.libraryList.querySelectorAll('.play-btn').forEach(btn => {
@@ -1088,6 +1120,8 @@ class PlatypusRemote {
             this.streamQueueIndex = 0;
             this.playLocalAudio(filePath, libraryItem);
         }
+
+        this.saveStreamQueue();
 
         // Show feedback
         const items = this.elements.libraryList?.querySelectorAll('.library-item');
@@ -1694,6 +1728,9 @@ class PlatypusRemote {
             const res = await fetch('/api/vault/status');
             const status = await res.json();
             this.vaultUnlocked = status.isUnlocked;
+            const mfaUnavailable = status.mfaRequired && !status.mfaSupportedRemotely;
+            document.getElementById('vaultMfaUnavailable').style.display = mfaUnavailable ? 'block' : 'none';
+            document.getElementById('vaultUnlockButton').disabled = mfaUnavailable;
             if (status.mfaPending) {
                 // Password verified but MFA pending — show MFA form
                 document.getElementById('vaultLocked').style.display = 'flex';
@@ -2870,14 +2907,182 @@ class PlatypusRemote {
     async createPlaylistPrompt() {
         const name = prompt('Enter playlist name:');
         if (!name || !name.trim()) return;
+        await this.createPlaylist(name.trim());
+    }
+
+    // Create a playlist on the server (persists to playlists.json). Returns the created playlist or null.
+    async createPlaylist(name, description = '', isCollection = false) {
         try {
-            await fetch('/api/playlists', {
+            const res = await fetch('/api/playlists', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: name.trim(), description: '', isCollection: false })
+                body: JSON.stringify({ name, description, isCollection })
             });
+            if (!res.ok) return null;
+            const created = await res.json();
             await this.loadPlaylists();
-        } catch { /* ignore */ }
+            return created;
+        } catch { return null; }
+    }
+
+    // Add a single track to a saved playlist (persists on the server).
+    async addTrackToPlaylist(playlistId, item) {
+        if (!playlistId || !item?.filePath) return;
+        try {
+            const res = await fetch(`/api/playlists/${playlistId}/items`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    filePath: item.filePath,
+                    title: item.title || item.fileName || '',
+                    artist: item.artist || '',
+                    album: item.album || '',
+                    durationSeconds: item.durationSeconds || 0
+                })
+            });
+            if (res.ok) {
+                this.showToast('✓ Added to playlist');
+                await this.loadPlaylists(); // refresh item counts
+            } else {
+                this.showToast('Could not add to playlist');
+            }
+        } catch {
+            this.showToast('Could not add to playlist');
+        }
+    }
+
+    // Bottom-sheet picker to choose which playlist a track goes into.
+    async showAddToPlaylistSheet(item) {
+        if (!item || !item.filePath) return;
+        if (!this.playlists || !this.playlists.length) {
+            await this.loadPlaylists();
+        }
+
+        const existing = document.getElementById('addPlaylistSheet');
+        if (existing) existing.remove();
+
+        const sheet = document.createElement('div');
+        sheet.id = 'addPlaylistSheet';
+        sheet.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:2000; display:flex; align-items:flex-end;';
+
+        const listHtml = (this.playlists || []).map(pl => `
+            <button class="apl-item" data-id="${this.escapeHtml(pl.id)}"
+                style="display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:14px 12px; margin-bottom:6px; border:none; border-radius:8px; background:rgba(255,255,255,0.08); color:white; font-size:1rem; cursor:pointer;">
+                <span>${pl.isCollection ? '📂' : '🎵'}</span>
+                <span style="flex:1;">${this.escapeHtml(pl.name)}</span>
+                <span style="opacity:0.6; font-size:0.85rem;">${pl.itemCount || 0}</span>
+            </button>`).join('');
+
+        sheet.innerHTML = `
+            <div style="background:#1e1e1e; width:100%; border-radius:16px 16px 0 0; padding:16px; max-height:70vh; overflow:auto; box-shadow:0 -4px 20px rgba(0,0,0,0.5);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                    <h3 style="margin:0; color:white;">Add to playlist</h3>
+                    <button data-close style="background:transparent; border:none; color:white; font-size:1.3rem; cursor:pointer;">✕</button>
+                </div>
+                <div style="font-size:0.85rem; opacity:0.7; color:white; margin-bottom:14px;">${this.escapeHtml(item.title || item.fileName || '')}</div>
+                ${listHtml || '<p style="opacity:0.7; color:white;">No playlists yet — create one below.</p>'}
+                <button data-new style="width:100%; margin-top:10px; padding:14px; border:none; border-radius:8px; background:#2196F3; color:white; font-size:1rem; cursor:pointer;">+ New playlist</button>
+            </div>`;
+
+        document.body.appendChild(sheet);
+
+        sheet.addEventListener('click', (e) => {
+            if (e.target === sheet || e.target.dataset.close !== undefined) sheet.remove();
+        });
+        sheet.querySelectorAll('.apl-item').forEach(b => {
+            b.addEventListener('click', async () => {
+                await this.addTrackToPlaylist(b.dataset.id, item);
+                sheet.remove();
+            });
+        });
+        sheet.querySelector('[data-new]')?.addEventListener('click', async () => {
+            const name = prompt('New playlist name:');
+            if (!name || !name.trim()) { return; }
+            const created = await this.createPlaylist(name.trim());
+            if (created?.id) await this.addTrackToPlaylist(created.id, item);
+            sheet.remove();
+        });
+    }
+
+    // ── Stream queue persistence (survives page reloads / app restarts) ──
+    saveStreamQueue() {
+        try {
+            localStorage.setItem('platypus_streamQueue', JSON.stringify({
+                queue: this.streamQueue,
+                index: this.streamQueueIndex
+            }));
+        } catch { /* storage full or disabled — ignore */ }
+    }
+
+    loadStreamQueue() {
+        try {
+            const raw = localStorage.getItem('platypus_streamQueue');
+            if (!raw) return;
+            const data = JSON.parse(raw);
+            if (data && Array.isArray(data.queue)) {
+                this.streamQueue = data.queue;
+                this.streamQueueIndex = Number.isInteger(data.index) ? data.index : -1;
+            }
+        } catch { /* ignore malformed data */ }
+    }
+
+    // Fisher–Yates in-place shuffle.
+    shuffleArray(arr) {
+        for (let i = arr.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+        return arr;
+    }
+
+    // One-tap shuffle of the entire music library into the phone queue, then play.
+    shuffleAllLibrary() {
+        // Always play the shuffled library on THIS device (the phone), so the button
+        // works even when the app is still in the default "control PC" mode.
+        if (this.mode !== 'stream') {
+            this.setMode('stream');
+        }
+
+        if (!this.library || !this.library.length) {
+            // Library not loaded yet (e.g. tapped before the Library tab finished loading).
+            this.showToast('Loading library…');
+            this.loadLibrary()
+                .then(() => {
+                    if (this.library && this.library.length) {
+                        this._doShuffleAll();
+                    } else {
+                        this.showToast('Library is empty — add music folders in the desktop app');
+                    }
+                })
+                .catch(() => this.showToast('Could not load library'));
+            return;
+        }
+
+        this._doShuffleAll();
+    }
+
+    _doShuffleAll() {
+        const shuffled = this.shuffleArray(this.library.slice());
+        this.streamQueue = shuffled.map(entry => {
+            const filename = (entry.filePath || '').split(/[/\\]/).pop() || 'Unknown';
+            return {
+                title: entry.title || entry.fileName || filename.replace(/\.[^/.]+$/, ''),
+                artist: entry.artist || 'Unknown Artist',
+                album: entry.album || '',
+                filePath: entry.filePath,
+                fileName: entry.fileName || filename,
+                durationSeconds: entry.durationSeconds || 0
+            };
+        });
+        this.streamQueueIndex = 0;
+        this.saveStreamQueue();
+
+        const first = this.streamQueue[0];
+        if (first?.filePath) {
+            this.playLocalAudio(first.filePath, first);
+            this.switchTab('nowPlayingTab');
+        }
+        this.showToast(`🔀 Shuffling ${this.streamQueue.length} tracks`);
     }
 }
 

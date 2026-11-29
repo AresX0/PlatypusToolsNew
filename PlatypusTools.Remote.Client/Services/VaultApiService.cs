@@ -34,12 +34,12 @@ public class VaultApiService
         }
     }
 
-    public async Task<(bool Success, string? Error)> UnlockAsync(string masterPassword)
+    public async Task<(bool Success, string? Error)> UnlockAsync(string masterPassword, string? mfaCode = null)
     {
         try
         {
             var response = await _httpClient.PostAsJsonAsync("/api/vault/unlock",
-                new VaultUnlockRequest { MasterPassword = masterPassword });
+                new VaultUnlockRequest { MasterPassword = masterPassword, MfaCode = mfaCode });
 
             if (response.IsSuccessStatusCode)
             {
@@ -47,7 +47,9 @@ public class VaultApiService
                 OnVaultStateChanged?.Invoke();
                 return (true, null);
             }
-            return (false, "Invalid master password");
+            return (false, response.StatusCode == System.Net.HttpStatusCode.TooManyRequests
+                ? "Too many unlock attempts. Try again later."
+                : "Invalid master password or MFA code.");
         }
         catch (Exception ex)
         {

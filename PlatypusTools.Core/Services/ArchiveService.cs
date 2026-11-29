@@ -332,7 +332,7 @@ namespace PlatypusTools.Core.Services
             
             await Task.Run(() =>
             {
-                using var archive = ZipArchive.Open(archivePath);
+                using var archive = ZipArchive.OpenArchive(archivePath);
                 
                 var files = filesToAdd.ToList();
                 int totalFiles = files.Count;
@@ -353,7 +353,7 @@ namespace PlatypusTools.Core.Services
                     });
                 }
                 
-                archive.SaveTo(archivePath, new SharpCompress.Writers.WriterOptions(CompressionType.Deflate));
+                archive.SaveTo(archivePath, new SharpCompress.Writers.Zip.ZipWriterOptions(CompressionType.Deflate));
             }, cancellationToken);
         }
         
@@ -407,7 +407,7 @@ namespace PlatypusTools.Core.Services
             
             try
             {
-                return ArchiveFactory.Open(path, options);
+                return ArchiveFactory.OpenArchive(path, options);
             }
             catch
             {
@@ -448,10 +448,10 @@ namespace PlatypusTools.Core.Services
             
             return options.Format switch
             {
-                ArchiveFormat.Zip => WriterFactory.Open(stream, ArchiveType.Zip, writerOptions),
-                ArchiveFormat.Tar => WriterFactory.Open(stream, ArchiveType.Tar, writerOptions),
-                ArchiveFormat.GZip => WriterFactory.Open(stream, ArchiveType.GZip, writerOptions),
-                _ => WriterFactory.Open(stream, ArchiveType.Zip, writerOptions)
+                ArchiveFormat.Zip => WriterFactory.OpenWriter(stream, ArchiveType.Zip, writerOptions),
+                ArchiveFormat.Tar => WriterFactory.OpenWriter(stream, ArchiveType.Tar, writerOptions),
+                ArchiveFormat.GZip => WriterFactory.OpenWriter(stream, ArchiveType.GZip, writerOptions),
+                _ => WriterFactory.OpenWriter(stream, ArchiveType.Zip, writerOptions)
             };
         }
         

@@ -16,12 +16,4 @@
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- Reference the main UI project for plugin interfaces -->
-    <ProjectReference Include="..\..\PlatypusTools.UI\PlatypusTools.UI.csproj">
-      <Private>false</Private>
-      <ExcludeAssets>runtime</ExcludeAssets>
-    </ProjectReference>
-  </ItemGroup>
-
 </Project>

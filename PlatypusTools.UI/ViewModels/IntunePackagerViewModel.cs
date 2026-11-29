@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Input;
 using PlatypusTools.Core.Services;
+using PlatypusTools.UI.Views;
 
 namespace PlatypusTools.UI.ViewModels;
 
@@ -47,6 +48,7 @@ public class IntunePackagerViewModel : BindableBase
         CheckToolVersionCommand = new AsyncRelayCommand(CheckToolVersionAsync, () => !string.IsNullOrEmpty(ToolPath) && !IsPackaging);
         OpenToolFolderCommand = new RelayCommand(_ => OpenToolFolder(), _ => !string.IsNullOrEmpty(ToolPath));
         OpenGitHubCommand = new RelayCommand(_ => OpenGitHub());
+        OpenDeploymentCommand = new RelayCommand(_ => OpenDeployment());
 
         // Try to find the tool automatically
         FindToolAutomatically();
@@ -180,10 +182,21 @@ public class IntunePackagerViewModel : BindableBase
     public ICommand CheckToolVersionCommand { get; }
     public ICommand OpenToolFolderCommand { get; }
     public ICommand OpenGitHubCommand { get; }
+    public ICommand OpenDeploymentCommand { get; }
 
     #endregion
 
     #region Methods
+
+    private void OpenDeployment()
+    {
+        var package = Path.Combine(OutputFolder, Path.GetFileNameWithoutExtension(SetupFile) + ".intunewin");
+        var window = new IntuneDeploymentWindow(File.Exists(package) ? package : null)
+        {
+            Owner = System.Windows.Application.Current?.MainWindow
+        };
+        window.ShowDialog();
+    }
 
     private void FindToolAutomatically()
     {

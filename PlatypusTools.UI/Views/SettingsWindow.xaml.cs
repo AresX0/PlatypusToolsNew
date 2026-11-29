@@ -1723,10 +1723,12 @@ namespace PlatypusTools.UI.Views
                 DepExifToolStatus.Text = "⏳";
                 DepYtDlpStatus.Text = "⏳";
                 DepWebView2Status.Text = "⏳";
+                DepDockerStatus.Text = "⏳";
                 DepFFmpegInfo.Text = "Checking...";
                 DepExifToolInfo.Text = "Checking...";
                 DepYtDlpInfo.Text = "Checking...";
                 DepWebView2Info.Text = "Checking...";
+                DepDockerInfo.Text = "Checking...";
                 
                 var result = await _depChecker.CheckAllDependenciesAsync();
                 
@@ -1821,6 +1823,10 @@ namespace PlatypusTools.UI.Views
                     DepCloudflaredBtn.IsEnabled = true;
                     DepCloudflaredBtn.Content = "Install";
                 }
+                DepDockerStatus.Text = result.DockerInstalled ? "✅" : "⬜";
+                DepDockerInfo.Text = result.DockerInstalled
+                    ? "CLI and Compose detected; check engine in Secure Browser diagnostics"
+                    : "Not installed (optional - for Secure Browser)";
                 
                 // Load setting
                 ShowDependencyPromptCheck.IsChecked = !SettingsManager.Current.HasSeenDependencyPrompt;
@@ -1972,6 +1978,11 @@ namespace PlatypusTools.UI.Views
         private void DepOpenCloudflaredSite_Click(object sender, RoutedEventArgs e)
         {
             Process.Start(new ProcessStartInfo { FileName = "https://github.com/cloudflare/cloudflared/releases", UseShellExecute = true });
+        }
+
+        private void DepOpenDockerSite_Click(object sender, RoutedEventArgs e)
+        {
+            Process.Start(new ProcessStartInfo { FileName = _depChecker.GetDockerDownloadUrl(), UseShellExecute = true });
         }
         
         private async void DepInstallCloudflared_Click(object sender, RoutedEventArgs e)

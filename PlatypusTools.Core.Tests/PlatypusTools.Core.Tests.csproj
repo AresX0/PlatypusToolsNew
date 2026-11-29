@@ -12,7 +12,6 @@
     <PackageReference Include="MSTest.TestFramework" Version="3.4.0" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\PlatypusTools.Core\PlatypusTools.Core.csproj" />
     <ProjectReference Include="..\PlatypusTools.UI\PlatypusTools.UI.csproj" />
   </ItemGroup>
 </Project>

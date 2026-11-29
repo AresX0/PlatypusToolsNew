@@ -25,7 +25,7 @@
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>PlatypusTools.UI</RootNamespace>
-    <Version>4.0.5.0</Version>
+    <Version>4.0.5.2</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
@@ -65,6 +65,10 @@
     <ProjectReference Include="..\PlatypusTools.Core\PlatypusTools.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Assets\SecureBrowser\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Resource Include="Assets\platypus.png" />
     <Resource Include="Assets\platypus-loading.gif" />
     <Resource Include="Assets\PlatypusToolsLogo.png" />

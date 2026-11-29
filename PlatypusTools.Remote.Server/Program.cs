@@ -85,18 +85,32 @@ builder.Services.AddCors(options =>
 // Add rate limiting
 builder.Services.AddRateLimiter(options =>
 {
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddFixedWindowLimiter("authenticated", limiter =>
     {
         limiter.PermitLimit = 100;
         limiter.Window = TimeSpan.FromMinutes(1);
         limiter.QueueLimit = 10;
     });
+    options.AddPolicy("vault-unlock", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirst("oid")?.Value
+                ?? context.User.FindFirst("sub")?.Value
+                ?? context.Connection.RemoteIpAddress?.ToString()
+                ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 
 // Register services
 builder.Services.AddSingleton<IRemoteAudioService, RemoteAudioService>();
 builder.Services.AddSingleton<ISessionManager, SessionManager>();
-builder.Services.AddSingleton<IVaultService, VaultService>();
+builder.Services.AddSingleton<IVaultServiceFactory, VaultServiceFactory>();
 
 builder.Services.AddOpenApi();
 
@@ -245,27 +259,18 @@ api.MapPost("/library/add", async (string path, IRemoteAudioService audioService
 }).WithName("AddToQueue");
 
 // Audio Streaming - stream audio file to phone for remote playback
-api.MapGet("/stream", (string path, HttpContext context) =>
+api.MapGet("/stream", async (
+    string path,
+    IRemoteAudioService audioService,
+    ILoggerFactory loggerFactory) =>
 {
-    if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
-        return Results.NotFound("File not found");
-
-    var extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
-    var contentType = extension switch
-    {
-        ".mp3" => "audio/mpeg",
-        ".wav" => "audio/wav",
-        ".flac" => "audio/flac",
-        ".ogg" => "audio/ogg",
-        ".m4a" => "audio/mp4",
-        ".aac" => "audio/aac",
-        ".wma" => "audio/x-ms-wma",
-        ".opus" => "audio/opus",
-        _ => "application/octet-stream"
-    };
-
-    var fileStream = System.IO.File.OpenRead(path);
-    return Results.File(fileStream, contentType, enableRangeProcessing: true);
+    var file = await AudioLibraryFileAccess.TryOpenAsync(
+        path,
+        audioService,
+        loggerFactory.CreateLogger("AudioStream"));
+    return file is null
+        ? Results.NotFound("Audio file not found in the configured library.")
+        : Results.File(file.Value.Stream, file.Value.ContentType, enableRangeProcessing: true);
 }).WithName("StreamAudio");
 
 // Session management
@@ -295,75 +300,70 @@ app.MapFallbackToFile("index.html");
 // Vault API endpoints
 var vault = api.MapGroup("/vault");
 
-vault.MapGet("/status", (IVaultService vaultService) =>
-    Results.Ok(vaultService.GetStatus()))
+vault.MapGet("/status", (HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service => Results.Ok(service.GetStatus())))
     .WithName("VaultStatus");
 
-vault.MapPost("/unlock", (VaultUnlockRequest req, IVaultService vaultService) =>
+vault.MapPost("/unlock", (VaultUnlockRequest req, HttpContext context, IVaultServiceFactory factory) =>
 {
-    var success = vaultService.Unlock(req.MasterPassword);
-    return success ? Results.Ok(vaultService.GetStatus()) : Results.Unauthorized();
-}).WithName("VaultUnlock");
+    return WithAuthenticatedVault(context, factory, service =>
+        service.Unlock(req.MasterPassword, req.MfaCode)
+            ? Results.Ok(service.GetStatus())
+            : Results.Problem(
+                statusCode: StatusCodes.Status401Unauthorized,
+                title: "Vault unlock failed"));
+}).WithName("VaultUnlock").RequireRateLimiting("vault-unlock");
 
-vault.MapPost("/lock", (IVaultService vaultService) =>
-{
-    vaultService.Lock();
-    return Results.Ok();
-}).WithName("VaultLock");
+vault.MapPost("/lock", (HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+    {
+        service.Lock();
+        return Results.Ok();
+    })).WithName("VaultLock");
 
-vault.MapGet("/items", (string? filter, int? type, string? folderId, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    return Results.Ok(vaultService.GetItems(filter, type, folderId));
-}).WithName("VaultGetItems");
+vault.MapGet("/items", (string? filter, int? type, string? folderId, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service => Results.Ok(service.GetItems(filter, type, folderId))))
+    .WithName("VaultGetItems");
 
-vault.MapGet("/items/{id}", (string id, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    var item = vaultService.GetItem(id);
-    return item != null ? Results.Ok(item) : Results.NotFound();
-}).WithName("VaultGetItem");
+vault.MapGet("/items/{id}", (string id, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+    {
+        var item = service.GetItem(id);
+        return item != null ? Results.Ok(item) : Results.NotFound();
+    })).WithName("VaultGetItem");
 
-vault.MapPost("/items", (AddVaultItemRequest req, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    var item = vaultService.AddItem(req);
-    return Results.Ok(item);
-}).WithName("VaultAddItem");
+vault.MapPost("/items", (AddVaultItemRequest req, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service => Results.Ok(service.AddItem(req))))
+    .WithName("VaultAddItem");
 
-vault.MapDelete("/items/{id}", (string id, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    return vaultService.DeleteItem(id) ? Results.Ok() : Results.NotFound();
-}).WithName("VaultDeleteItem");
+vault.MapDelete("/items/{id}", (string id, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+        service.DeleteItem(id) ? Results.Ok() : Results.NotFound()))
+    .WithName("VaultDeleteItem");
 
-vault.MapGet("/folders", (IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    return Results.Ok(vaultService.GetFolders());
-}).WithName("VaultGetFolders");
+vault.MapGet("/folders", (HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service => Results.Ok(service.GetFolders())))
+    .WithName("VaultGetFolders");
 
-vault.MapGet("/authenticator", (IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    return Results.Ok(vaultService.GetAuthenticatorEntries());
-}).WithName("VaultGetAuthenticator");
+vault.MapGet("/authenticator", (HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service => Results.Ok(service.GetAuthenticatorEntries())))
+    .WithName("VaultGetAuthenticator");
 
-vault.MapPost("/authenticator", (AddAuthenticatorRequest req, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    var entry = vaultService.AddAuthenticatorEntry(req);
-    return entry != null ? Results.Ok(entry) : Results.BadRequest("Invalid entry");
-}).WithName("VaultAddAuthenticator");
+vault.MapPost("/authenticator", (AddAuthenticatorRequest req, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+    {
+        var entry = service.AddAuthenticatorEntry(req);
+        return entry != null ? Results.Ok(entry) : Results.BadRequest("Invalid entry");
+    })).WithName("VaultAddAuthenticator");
 
-vault.MapDelete("/authenticator/{id}", (string id, IVaultService vaultService) =>
-{
-    if (!vaultService.IsUnlocked) return Results.Unauthorized();
-    return vaultService.DeleteAuthenticatorEntry(id) ? Results.Ok() : Results.NotFound();
-}).WithName("VaultDeleteAuthenticator");
+vault.MapDelete("/authenticator/{id}", (string id, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+        service.DeleteAuthenticatorEntry(id) ? Results.Ok() : Results.NotFound()))
+    .WithName("VaultDeleteAuthenticator");
 
-vault.MapPost("/generate-password", (GeneratePasswordRequest req, IVaultService vaultService) =>
-    Results.Ok(new { password = vaultService.GeneratePassword(req) }))
+vault.MapPost("/generate-password", (GeneratePasswordRequest req, HttpContext context, IVaultServiceFactory factory) =>
+    WithAuthenticatedVault(context, factory, service =>
+        Results.Ok(new { password = service.GeneratePassword(req) })))
     .WithName("VaultGeneratePassword");
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -421,8 +421,21 @@ v1.MapPost("/audio/play", async (IRemoteAudioService a) => { await a.PlayAsync()
 v1.MapPost("/audio/pause", async (IRemoteAudioService a) => { await a.PauseAsync(); return Results.NoContent(); });
 v1.MapPost("/audio/next", async (IRemoteAudioService a) => { await a.NextTrackAsync(); return Results.NoContent(); });
 v1.MapPost("/audio/previous", async (IRemoteAudioService a) => { await a.PreviousTrackAsync(); return Results.NoContent(); });
-v1.MapGet("/vault/items", (IVaultService v) =>
-    !v.IsUnlocked ? Results.Unauthorized() : Results.Ok(v.GetItems()));
+v1.MapGet("/vault/status", (IVaultServiceFactory factory) =>
+    WithLocalTokenVault(factory, service => Results.Ok(service.GetStatus())));
+v1.MapPost("/vault/unlock", (VaultUnlockRequest req, IVaultServiceFactory factory) =>
+    WithLocalTokenVault(factory, service =>
+        service.Unlock(req.MasterPassword, req.MfaCode)
+            ? Results.Ok(service.GetStatus())
+            : Results.Unauthorized())).RequireRateLimiting("vault-unlock");
+v1.MapPost("/vault/lock", (IVaultServiceFactory factory) =>
+    WithLocalTokenVault(factory, service =>
+    {
+        service.Lock();
+        return Results.Ok();
+    }));
+v1.MapGet("/vault/items", (IVaultServiceFactory factory) =>
+    WithLocalTokenVault(factory, service => Results.Ok(service.GetItems())));
 
 // Phase 2.1 / 4.1 — Forensics surface for the $Platypus.Forensics PowerShell/Python proxy.
 // Reads cached threat-feed indicators that the UI's ThreatFeedScheduler writes to
@@ -458,3 +471,59 @@ v1.MapPost("/clipboard/plain", (System.Text.Json.JsonElement body) => { if (body
 v1.MapGet("/clipboard/plain", () => Results.Ok(new { text = PlatypusTools.Remote.Server.ClipboardStore.Plain }));
 
 app.Run();
+
+static IResult WithAuthenticatedVault(
+    HttpContext context,
+    IVaultServiceFactory factory,
+    Func<IVaultService, IResult> action)
+{
+    var service = factory.ForPrincipal(context.User);
+    if (service is null)
+        return Results.Problem(
+            statusCode: StatusCodes.Status401Unauthorized,
+            title: "Authenticated identity is incomplete",
+            detail: "Issuer, tenant, and user ID claims are required for vault access.");
+
+    try
+    {
+        return action(service);
+    }
+    catch (VaultWriteConflictException ex)
+    {
+        return Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Vault changed",
+            detail: ex.Message);
+    }
+    catch (VaultLockedException)
+    {
+        return Results.Problem(
+            statusCode: StatusCodes.Status423Locked,
+            title: "Vault is locked",
+            detail: "Unlock this identity's vault before accessing its contents.");
+    }
+}
+
+static IResult WithLocalTokenVault(
+    IVaultServiceFactory factory,
+    Func<IVaultService, IResult> action)
+{
+    try
+    {
+        return action(factory.ForLocalToken());
+    }
+    catch (VaultWriteConflictException ex)
+    {
+        return Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Vault changed",
+            detail: ex.Message);
+    }
+    catch (VaultLockedException)
+    {
+        return Results.Problem(
+            statusCode: StatusCodes.Status423Locked,
+            title: "Vault is locked",
+            detail: "Unlock the local-token vault before accessing its contents.");
+    }
+}

@@ -14,28 +14,45 @@ namespace PlatypusTools.UI.Services.RemoteServer;
 public class VaultServiceBridge : IVaultServiceBridge
 {
     private readonly EncryptedVaultService _vaultService;
-    private readonly VaultMfaService _mfaService = new();
+    private readonly VaultMfaService _mfaService;
+    private readonly string? _vaultPath;
     private VaultDatabase? _vault;
     private bool _mfaPending; // True when password verified but MFA not yet verified
     private string? _pendingMasterPassword; // Held for MFA TOTP decryption
+    private string? _mfaRevision;
 
-    public bool IsUnlocked => _vault != null && !_mfaPending;
-    public bool IsMfaPending => _mfaPending;
+    public bool IsUnlocked => IsMfaConfigurationCurrent() && _vault != null && !_mfaPending;
+    public bool IsMfaPending => IsMfaConfigurationCurrent() && _mfaPending;
 
     public VaultServiceBridge(EncryptedVaultService vaultService)
+        : this(vaultService, new VaultMfaService(), null)
+    {
+    }
+
+    internal VaultServiceBridge(EncryptedVaultService vaultService, VaultMfaService mfaService, string? vaultPath)
     {
         _vaultService = vaultService;
+        _mfaService = mfaService;
+        _vaultPath = vaultPath;
     }
 
     public async Task<bool> UnlockAsync(string masterPassword)
     {
         try
         {
-            _vault = await _vaultService.UnlockVaultAsync(masterPassword);
+            Lock();
+            var (mfa, revision) = _mfaService.LoadConfigWithRevision();
+            if (mfa.Enabled && mfa.Type != MfaType.Totp)
+                return false;
+
+            _vault = await _vaultService.UnlockVaultAsync(masterPassword, _vaultPath);
             if (_vault == null) return false;
+            _mfaRevision = revision;
+            if (!IsMfaConfigurationCurrent())
+                return false;
 
             // Check if MFA is enabled
-            if (_mfaService.IsMfaEnabled())
+            if (mfa.Enabled)
             {
                 _mfaPending = true;
                 _pendingMasterPassword = masterPassword;
@@ -44,27 +61,24 @@ public class VaultServiceBridge : IVaultServiceBridge
 
             return true;
         }
-        catch
+        catch (Exception ex)
         {
-            _vault = null;
-            _mfaPending = false;
-            _pendingMasterPassword = null;
+            System.Diagnostics.Debug.WriteLine($"[Remote Vault] Unlock failed: {ex.Message}");
+            Lock();
             return false;
         }
     }
 
     public bool VerifyMfa(string code)
     {
-        if (!_mfaPending || _pendingMasterPassword == null)
+        if (!IsMfaConfigurationCurrent() || !_mfaPending || _pendingMasterPassword == null)
             return false;
 
         var mfaType = _mfaService.GetMfaType();
-        // On the web, only TOTP is supported (no Windows Hello)
-        if (mfaType == MfaType.Totp || mfaType == MfaType.Both)
-        {
-            if (!_mfaService.ValidateTotpCode(_pendingMasterPassword, code))
-                return false;
-        }
+        if (mfaType != MfaType.Totp || !_mfaService.ValidateTotpCode(_pendingMasterPassword, code))
+            return false;
+        if (!IsMfaConfigurationCurrent())
+            return false;
 
         _mfaPending = false;
         _pendingMasterPassword = null;
@@ -73,32 +87,67 @@ public class VaultServiceBridge : IVaultServiceBridge
 
     public void CancelMfa()
     {
-        _mfaPending = false;
-        _pendingMasterPassword = null;
-        _vault = null;
+        Lock();
     }
 
     public void Lock()
     {
+        _vaultService.Lock();
         _vault = null;
         _mfaPending = false;
         _pendingMasterPassword = null;
+        _mfaRevision = null;
     }
 
     public VaultStatusDto GetStatus()
     {
-        var vaultPath = _vaultService.VaultFilePath;
-        var mfaEnabled = _mfaService.IsMfaEnabled();
+        var vaultPath = _vaultPath ?? _vaultService.VaultFilePath;
+        bool mfaEnabled;
+        bool mfaSupportedRemotely;
+        try
+        {
+            var (config, revision) = _mfaService.LoadConfigWithRevision();
+            if (_vault != null && !string.Equals(revision, _mfaRevision, StringComparison.Ordinal))
+                Lock();
+            mfaEnabled = config.Enabled;
+            mfaSupportedRemotely = !config.Enabled || config.Type == MfaType.Totp;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Remote Vault] Unable to read MFA configuration: {ex.Message}");
+            Lock();
+            mfaEnabled = true;
+            mfaSupportedRemotely = false;
+        }
         return new VaultStatusDto
         {
             IsUnlocked = _vault != null && !_mfaPending,
             VaultExists = File.Exists(vaultPath),
             MfaRequired = mfaEnabled,
             MfaPending = _mfaPending,
+            MfaSupportedRemotely = mfaSupportedRemotely,
             ItemCount = _vault?.Items.Count ?? 0,
             FolderCount = _vault?.Folders.Count ?? 0,
             AuthenticatorCount = _vault?.AuthenticatorEntries.Count ?? 0,
         };
+    }
+
+    private bool IsMfaConfigurationCurrent()
+    {
+        if (_vault == null)
+            return true;
+        try
+        {
+            var (_, revision) = _mfaService.LoadConfigWithRevision();
+            if (string.Equals(revision, _mfaRevision, StringComparison.Ordinal))
+                return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Remote Vault] Unable to read MFA configuration: {ex.Message}");
+        }
+        Lock();
+        return false;
     }
 
     public IEnumerable<VaultItemDto> GetItems(string? search = null, string? folderId = null, string? type = null)

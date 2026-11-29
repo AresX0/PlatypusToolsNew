@@ -353,7 +353,7 @@ namespace PlatypusTools.UI.ViewModels
                 if (_service.RequestElevation())
                 {
                     // The application will restart elevated, so close this instance
-                    System.Windows.Application.Current.Shutdown();
+                    App.RequestExit();
                 }
                 else
                 {

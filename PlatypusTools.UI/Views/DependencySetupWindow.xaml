@@ -154,7 +154,26 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-                
+
+                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="DockerStatus" Text="⏳" FontSize="16" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBlock Text="Docker Desktop" FontSize="16" FontWeight="SemiBold"/>
+                                <TextBlock Text="(Optional)" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            </StackPanel>
+                            <TextBlock Text="Used for: Secure Browser; Linux containers and Docker Compose are required."
+                                       Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="24,4,0,0"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Download ↗" MinWidth="100" VerticalAlignment="Center" Click="OpenDockerSite_Click"/>
+                    </Grid>
+                </Border>
+
                 <!-- Manual Install Info -->
                 <Border Background="#2D2D30" CornerRadius="8" Padding="16" Margin="0,8,0,0">
                     <StackPanel>
@@ -173,6 +192,8 @@
                             <Run Text="• Tailscale: Download and install from tailscale.com"/>
                             <LineBreak/>
                             <Run Text="• cloudflared: Click Install or download from GitHub releases"/>
+                            <LineBreak/>
+                            <Run Text="• Docker Desktop: Download and install from Docker"/>
                         </TextBlock>
                         <Button Content="Open Tools Folder" MinWidth="120" HorizontalAlignment="Left" Margin="0,12,0,0" Click="OpenToolsFolder_Click"/>
                     </StackPanel>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -22,6 +23,7 @@ namespace PlatypusTools.Core.Services
             result.PowerShellInstalled = await CheckPowerShellAsync();
             result.PythonInstalled = await CheckPythonAsync();
             result.YaraInstalled = await CheckYaraAsync();
+            result.DockerInstalled = await CheckDockerAsync();
 
             result.AllDependenciesMet = result.FFmpegInstalled && result.ExifToolInstalled 
                 && result.YtDlpInstalled && result.WebView2Installed;
@@ -240,6 +242,73 @@ namespace PlatypusTools.Core.Services
         public string GetWebView2DownloadUrl() => "https://developer.microsoft.com/en-us/microsoft-edge/webview2/";
         public string GetTailscaleDownloadUrl() => "https://tailscale.com/download/windows";
         public string GetCloudflaredDownloadUrl() => "https://github.com/cloudflare/cloudflared/releases";
+        public string GetDockerDownloadUrl() => "https://www.docker.com/products/docker-desktop/";
+
+        public static IEnumerable<string> GetDockerExecutableCandidates()
+        {
+            var candidates = new List<string>();
+            foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+                         .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    candidates.Add(Path.Combine(directory.Trim('"'), "docker.exe"));
+                }
+                catch (ArgumentException ex)
+                {
+                    Debug.WriteLine($"Skipping invalid PATH entry: {ex.Message}");
+                }
+            }
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "Docker", "Docker", "resources", "bin", "docker.exe"));
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "DockerDesktop", "resources", "bin", "docker.exe"));
+            return candidates.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public async Task<bool> CheckDockerAsync()
+        {
+            foreach (var executable in GetDockerExecutableCandidates())
+            {
+                try
+                {
+                    var start = new ProcessStartInfo
+                    {
+                        FileName = executable,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    start.ArgumentList.Add("compose");
+                    start.ArgumentList.Add("version");
+                    using var process = Process.Start(start);
+                    if (process == null) continue;
+                    var stdout = process.StandardOutput.ReadToEndAsync();
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    try
+                    {
+                        await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (!process.HasExited) process.Kill(entireProcessTree: true);
+                        Debug.WriteLine("Docker Compose version check timed out.");
+                        continue;
+                    }
+                    await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
+                    if (process.ExitCode == 0) return true;
+                    Debug.WriteLine($"Docker Compose check failed: {await stderr}");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    Debug.WriteLine($"Docker dependency check failed: {ex.Message}");
+                }
+            }
+            return false;
+        }
 
         private bool CheckTailscale()
         {
@@ -395,6 +464,7 @@ namespace PlatypusTools.Core.Services
         public bool PowerShellInstalled { get; set; }
         public bool PythonInstalled { get; set; }
         public bool YaraInstalled { get; set; }
+        public bool DockerInstalled { get; set; }
         public bool AllDependenciesMet { get; set; }
 
         public string GetMissingDependenciesMessage()
@@ -409,6 +479,7 @@ namespace PlatypusTools.Core.Services
             if (!PowerShellInstalled) missing.Add("PowerShell (optional - for Scripting Console)");
             if (!PythonInstalled) missing.Add("Python (optional - for Scripting Console)");
             if (!YaraInstalled) missing.Add("YARA (optional - for malware rule scanning)");
+            if (!DockerInstalled) missing.Add("Docker Desktop with Compose (optional - for Secure Browser)");
 
             if (missing.Count == 0)
                 return "All dependencies are installed.";

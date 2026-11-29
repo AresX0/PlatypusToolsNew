@@ -38,9 +38,9 @@ PlatypusToolsNew/
 | UI | WPF | Built-in |
 | Target OS | Windows | 10+ (19041+) |
 | Media Processing | FFmpeg | External |
-| Image Processing | SixLabors.ImageSharp | 3.1.6 |
+| Image Processing | SixLabors.ImageSharp | 3.2.0 |
 | PDF | PdfSharpCore | 1.3.65 |
-| Archives | SharpCompress | 0.38.0 |
+| Archives | SharpCompress | 0.48.0 |
 | Metadata | TagLibSharp | 1.4.5 |
 | Web Scraping | HtmlAgilityPack | 1.12.4 |
 | Browser | WebView2 | 1.0.2792.45 |

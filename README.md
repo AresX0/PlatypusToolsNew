@@ -38,6 +38,17 @@ A comprehensive Windows system utility combining file management, media conversi
     - Browse library and manage queue
     - Stream audio to your phone
 
+    The embedded remote server only serves media from configured audio or media
+    library folders. Paths that traverse symbolic links or other filesystem
+    reparse points are rejected; add the actual folder to a library if needed.
+    Remote vault access requires a stable authenticated identity. Only the
+    identity that unlocked the vault can use it until it is locked again.
+
+    Encrypted clipboard sync requires HTTPS with a Windows-trusted certificate,
+    or a SHA-256 certificate fingerprint verified through a separate trusted
+    channel for a self-signed peer. Plugin registry downloads require an HTTPS
+    URL and a SHA-256 value; the registry itself must also be trusted.
+
 ### 🔧 System Tools
 - Disk cleanup and space analyzer
 - Startup manager
@@ -53,6 +64,33 @@ A comprehensive Windows system utility combining file management, media conversi
 ### 🔒 Security
 - Forensics analyzer with HTML export
 - File shredder
+- **Secure Browser** - A disposable, containerized research browser using a Tor gateway.
+  Docker Desktop must be running in Linux-container mode with Compose available.
+  Preparing the browser downloads and builds container images; starting it creates
+  a local authenticated viewer. Stop or wipe the session to remove its temporary
+  browser profile and downloads; bookmarks are retained. This reduces exposure but
+  is not a guarantee of anonymity or protection against hostile sites.
+- **AI Agent Defense** - Offline traffic and exposure analysis, hunting queries,
+  and reviewable defense templates informed by linked public reports. Scores and
+  thresholds are local heuristics, not source-prescribed detections. Generated
+  policies and scripts must be reviewed before use. The optional posture check
+  separately requests read-only Graph permissions and requires manual verification.
+- **Policy Inspector** - Browse Global Secure Access JSON profiles and decode
+  AppLocker or WDAC XML from a selected workspace or policy folder. These actions
+  do not apply or deploy policies.
+- **Intune app deployment** - Preview a `.intunewin` package and explicitly
+  confirm creation of a new, unassigned Win32 app. A separate assignment preview
+  resolves existing apps and groups from a JSON manifest, including symbolic
+  group-to-ID mappings. Select only the ready rows to add; conflicting or existing
+  assignments are not replaced. Uninstall assignments remove apps from targeted
+  devices. Preview uses read-only Graph permissions; confirmed writes require app
+  management permission and may require separate administrator consent. If an
+  operation is interrupted or fails, inspect the tenant for partially created
+  apps or assignments before retrying.
+
+Remote vault access enforces configured TOTP. Windows Hello cannot be completed
+through remote access, so configurations requiring it are rejected remotely;
+unlock those vaults locally instead.
 
 ### 📋 Metadata
 - Read and edit file metadata with ExifTool
@@ -73,6 +111,10 @@ PlatypusTools requires the following external tools to be installed on your syst
   - Add to PATH or place in `Tools/` folder
 
 ### Optional Tools
+- **Docker Desktop with Compose** - Required only for Secure Browser
+  - Download: https://www.docker.com/products/docker-desktop/
+  - Use Linux containers and confirm the engine is running before preparing a session.
+
 - **fpcalc** (AcoustID) - Acoustic fingerprinting for music recognition
   - Download: https://acoustid.org/fingerprinter
   - Windows: https://acoustid.org/fingerprinter
@@ -141,7 +183,7 @@ PlatypusTools incorporates the following open source projects:
 ### External Tools
 - **FFmpeg** - Multimedia framework
   - Website: https://ffmpeg.org/
-  - License: LGPL v2+
+  - License: LGPL or GPL depending on the build; Gyan static builds use GPLv3
   - Usage: Video conversion, audio processing, format detection
 
 - **ExifTool** - Metadata extraction and writing tool

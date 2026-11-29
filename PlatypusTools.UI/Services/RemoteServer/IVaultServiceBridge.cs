@@ -37,6 +37,7 @@ public class VaultStatusDto
     public bool VaultExists { get; set; }
     public bool MfaRequired { get; set; }
     public bool MfaPending { get; set; }
+    public bool MfaSupportedRemotely { get; set; } = true;
     public int ItemCount { get; set; }
     public int FolderCount { get; set; }
     public int AuthenticatorCount { get; set; }

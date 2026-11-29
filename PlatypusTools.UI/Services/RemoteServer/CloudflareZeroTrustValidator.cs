@@ -113,6 +113,7 @@ public class CloudflareZeroTrustValidator
                 ["idp"] = identityProvider,
                 ["acrs"] = acrs,
                 ["sub"] = principal.FindFirst("sub")?.Value
+                    ?? principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             });
         }
         catch (SecurityTokenExpiredException)

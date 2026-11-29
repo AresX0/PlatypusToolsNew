@@ -1,5 +1,5 @@
 // Platypus Remote Service Worker
-const CACHE_NAME = 'platypus-remote-v3';
+const CACHE_NAME = 'platypus-remote-v6';
 const urlsToCache = [
     '/',
     '/index.html',
@@ -54,6 +54,6 @@ self.addEventListener('activate', (event) => {
                 cacheNames.filter((name) => name !== CACHE_NAME)
                     .map((name) => caches.delete(name))
             );
-        })
+        }).then(() => self.clients.claim()) // take control of open pages immediately
     );
 });

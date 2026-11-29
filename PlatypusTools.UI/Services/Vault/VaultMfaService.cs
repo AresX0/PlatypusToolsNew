@@ -46,6 +46,7 @@ namespace PlatypusTools.UI.Services.Vault
         private const int KdfIterations = 600000;
         private const string MfaConfigFileName = "mfa_config.json";
         private const string WindowsHelloKeyName = "PlatypusVaultMFA";
+        private readonly string? _configPath;
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -53,8 +54,14 @@ namespace PlatypusTools.UI.Services.Vault
             WriteIndented = true,
         };
 
+        public VaultMfaService() { }
+
+        internal VaultMfaService(string configPath) => _configPath = configPath;
+
         private string GetMfaConfigPath()
         {
+            if (_configPath != null)
+                return _configPath;
             var dir = Path.Combine(SettingsManager.DataDirectory, "Vault");
             Directory.CreateDirectory(dir);
             return Path.Combine(dir, MfaConfigFileName);
@@ -65,22 +72,28 @@ namespace PlatypusTools.UI.Services.Vault
         /// <summary>
         /// Loads the MFA configuration from disk.
         /// </summary>
-        public VaultMfaConfig LoadConfig()
+        public VaultMfaConfig LoadConfig() => LoadConfigWithRevision().Config;
+
+        internal (VaultMfaConfig Config, string Revision) LoadConfigWithRevision()
         {
             var path = GetMfaConfigPath();
-            if (File.Exists(path))
+            try
             {
-                try
-                {
-                    var json = File.ReadAllText(path);
-                    return JsonSerializer.Deserialize<VaultMfaConfig>(json, JsonOptions) ?? new VaultMfaConfig();
-                }
-                catch
-                {
-                    return new VaultMfaConfig();
-                }
+                var bytes = File.ReadAllBytes(path);
+                using var document = JsonDocument.Parse(bytes);
+                if (!document.RootElement.TryGetProperty("enabled", out _) ||
+                    !document.RootElement.TryGetProperty("type", out _))
+                    throw new InvalidDataException("Vault MFA configuration is incomplete.");
+                var config = JsonSerializer.Deserialize<VaultMfaConfig>(bytes, JsonOptions)
+                    ?? throw new InvalidDataException("Vault MFA configuration is empty.");
+                if (config.Enabled && (config.Type == MfaType.None || !Enum.IsDefined(config.Type)))
+                    throw new InvalidDataException("Vault MFA configuration has an invalid MFA type.");
+                return (config, Convert.ToHexString(SHA256.HashData(bytes)));
             }
-            return new VaultMfaConfig();
+            catch (FileNotFoundException)
+            {
+                return (new VaultMfaConfig(), "absent");
+            }
         }
 
         /// <summary>

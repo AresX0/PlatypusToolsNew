@@ -11,6 +11,8 @@ namespace PlatypusTools.UI
     {
         private bool _glassInitialized = false;
         private bool _forceExit = false; // True when exiting from tray or force close
+        private bool _secureBrowserShutdownStarted;
+        private bool _secureBrowserShutdownComplete;
         
         // Fullscreen mode state
         private bool _isFullScreen = false;
@@ -185,15 +187,27 @@ namespace PlatypusTools.UI
             }
         }
         
-        private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+        public void RequestExit()
         {
+            _forceExit = true;
+            Close();
+        }
+
+        private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (_secureBrowserShutdownComplete)
+                return;
+            if (_secureBrowserShutdownStarted)
+            {
+                e.Cancel = true;
+                return;
+            }
+
             // Save session state before showing dialog (IDEA-009)
             SaveSessionState();
             
-            // If force exit (from tray or programmatic), skip dialog
-            if (_forceExit)
-                return;
-                
+            if (!_forceExit)
+            {
             // Show custom exit dialog with clear options
             var dialog = new Window
             {
@@ -261,6 +275,32 @@ namespace PlatypusTools.UI
                     // Cancel the close
                     e.Cancel = true;
                     break;
+            }
+            }
+
+            if (e.Cancel)
+                return;
+
+            e.Cancel = true;
+            _secureBrowserShutdownStarted = true;
+            IsEnabled = false;
+            await System.Threading.Tasks.Task.Yield();
+            try
+            {
+                if (DataContext is MainWindowViewModel viewModel)
+                    await viewModel.ShutdownSecureBrowserAsync();
+            }
+            catch (Exception ex)
+            {
+                PlatypusTools.Core.Services.SimpleLogger.Error($"Secure browser shutdown failed: {ex}");
+                MessageBox.Show(
+                    "The secure browser could not be stopped. Its session may still be running; check Docker.",
+                    "PlatypusTools shutdown", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                _secureBrowserShutdownComplete = true;
+                Close();
             }
         }
         

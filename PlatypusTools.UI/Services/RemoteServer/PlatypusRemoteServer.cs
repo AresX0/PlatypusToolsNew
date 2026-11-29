@@ -7,10 +7,12 @@ using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.RateLimiting;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -40,6 +42,8 @@ public class PlatypusRemoteServer : IDisposable
     private readonly int _port;
     private bool _isRunning;
     private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _vaultRequestLock = new(1, 1);
+    private string? _vaultOwner;
 
     /// <summary>
     /// IP allowlist for remote connections. When empty, all IPs are allowed.
@@ -57,6 +61,59 @@ public class PlatypusRemoteServer : IDisposable
     public bool IsRunning => _isRunning;
     public int Port => _port;
     public string ServerUrl => $"https://localhost:{_port}";
+
+    internal static bool IsPublicStaticAsset(string path)
+    {
+        if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/hub/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string? GetVaultIdentity(HttpContext context)
+    {
+        var provider = context.Items["AuthProvider"] as string;
+        if (context.Items["CfClaims"] is not IDictionary<string, string?> claims)
+            return null;
+
+        if (provider == "entra-id"
+            && claims.TryGetValue("tid", out var tenant) && !string.IsNullOrWhiteSpace(tenant))
+        {
+            claims.TryGetValue("oid", out var objectId);
+            claims.TryGetValue("sub", out var subject);
+            var user = string.IsNullOrWhiteSpace(objectId) ? subject : objectId;
+            return string.IsNullOrWhiteSpace(user) ? null : $"entra:{tenant}:{user}";
+        }
+
+        if (provider == "cloudflare-zero-trust"
+            && claims.TryGetValue("sub", out var cfSubject) && !string.IsNullOrWhiteSpace(cfSubject))
+            return $"cloudflare:{cfSubject}";
+
+        return null;
+    }
+
+    internal static bool IsAllowedWebSocketOrigin(HttpContext context)
+    {
+        var origins = context.Request.Headers.Origin;
+        if (origins.Count == 0)
+            return true;
+        if (origins.Count != 1 || !Uri.TryCreate(origins[0], UriKind.Absolute, out var origin))
+            return false;
+
+        var request = context.Request;
+        var defaultPort = request.IsHttps ? 443 : 80;
+        return (request.Scheme == "https" || request.Scheme == "http")
+            && string.Equals(origin.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(origin.Host, request.Host.Host, StringComparison.OrdinalIgnoreCase)
+            && origin.Port == (request.Host.Port ?? defaultPort)
+            && origin.UserInfo.Length == 0
+            && origin.AbsolutePath == "/"
+            && origin.Query.Length == 0
+            && origin.Fragment.Length == 0;
+    }
 
     /// <summary>
     /// Gets or sets whether the IP allowlist is enabled.
@@ -268,6 +325,28 @@ public class PlatypusRemoteServer : IDisposable
                     });
                     webBuilder.ConfigureServices(services =>
                     {
+                        services.AddRateLimiter(options =>
+                        {
+                            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                            options.AddPolicy("vault-unlock", context =>
+                                RateLimitPartition.GetFixedWindowLimiter(
+                                    GetVaultIdentity(context)
+                                        ?? context.Connection.RemoteIpAddress?.ToString()
+                                        ?? "unknown",
+                                    _ => new FixedWindowRateLimiterOptions
+                                    {
+                                        PermitLimit = 10,
+                                        Window = TimeSpan.FromMinutes(1),
+                                        QueueLimit = 0,
+                                        AutoReplenishment = true
+                                    }));
+                            options.OnRejected = async (rejection, cancellationToken) =>
+                            {
+                                await rejection.HttpContext.Response.WriteAsJsonAsync(
+                                    new { error = "Too many unlock attempts. Try again later." },
+                                    cancellationToken: cancellationToken);
+                            };
+                        });
                         // Add SignalR
                         services.AddSignalR(options =>
                         {
@@ -365,7 +444,7 @@ public class PlatypusRemoteServer : IDisposable
 
                                 // Allow health endpoint and static assets without auth
                                 if (path == "/health" || path == "/manifest.json" || path == "/sw.js"
-                                    || path.EndsWith(".png") || path.EndsWith(".ico"))
+                                    || IsPublicStaticAsset(path))
                                 {
                                     await next();
                                     return;
@@ -423,8 +502,7 @@ public class PlatypusRemoteServer : IDisposable
                                 // Allow health endpoint, static assets, and MSAL config without auth
                                 if (path == "/health" || path == "/manifest.json" || path == "/sw.js"
                                     || path == "/api/auth/config" || path == "/api/auth/status"
-                                    || path.EndsWith(".png") || path.EndsWith(".ico")
-                                    || path.EndsWith(".js") || path.EndsWith(".css")
+                                    || IsPublicStaticAsset(path)
                                     || path == "/" || path == "/index.html")
                                 {
                                     await next();
@@ -475,6 +553,155 @@ public class PlatypusRemoteServer : IDisposable
                             await next();
                         });
 
+                        // Mandatory auth gate: all non-public routes require an authenticated identity.
+                        app.Use(async (context, next) =>
+                        {
+                            var path = context.Request.Path.Value ?? "/";
+
+                            // Public routes needed for health checks and auth bootstrapping.
+                            var isPublicPath = path == "/"
+                                || path == "/index.html"
+                                || path == "/health"
+                                || path == "/manifest.json"
+                                || path == "/sw.js"
+                                || path == "/api/auth/config"
+                                || path == "/api/auth/status"
+                                || path.StartsWith("/authentication/", StringComparison.OrdinalIgnoreCase)
+                                || IsPublicStaticAsset(path);
+
+                            if (isPublicPath)
+                            {
+                                await next();
+                                return;
+                            }
+
+                            if (!context.Items.ContainsKey("AuthProvider"))
+                            {
+                                var cfValidator = context.RequestServices.GetRequiredService<CloudflareZeroTrustValidator>();
+                                var entraValidator = context.RequestServices.GetRequiredService<EntraIdTokenValidator>();
+                                var configuredProviders = new List<string>();
+                                if (cfValidator.IsEnabled) configuredProviders.Add("cloudflare-zero-trust");
+                                if (entraValidator.IsEnabled) configuredProviders.Add("entra-id");
+
+                                var providerSummary = configuredProviders.Count > 0
+                                    ? string.Join(", ", configuredProviders)
+                                    : "none";
+
+                                Log($"Blocked unauthenticated request to {path} from {context.Connection.RemoteIpAddress}. Auth providers enabled: {providerSummary}");
+
+                                context.Response.StatusCode = 401;
+                                context.Response.ContentType = "application/json";
+                                await context.Response.WriteAsJsonAsync(new
+                                {
+                                    error = "unauthorized",
+                                    message = "Authentication required for this endpoint.",
+                                    configuredProviders
+                                });
+                                return;
+                            }
+
+                            await next();
+                        });
+
+                        app.UseRateLimiter();
+
+                        // Serialize vault operations so ownership cannot change during an operation.
+                        app.Use(async (context, next) =>
+                        {
+                            if (!context.Request.Path.StartsWithSegments("/api/vault"))
+                            {
+                                await next();
+                                return;
+                            }
+
+                            var identity = GetVaultIdentity(context);
+                            if (identity == null)
+                            {
+                                Log("Blocked vault request without a stable authenticated identity.");
+                                context.Response.StatusCode = 401;
+                                await context.Response.WriteAsJsonAsync(new { error = "A stable authenticated identity is required for vault access." });
+                                return;
+                            }
+
+                            await _vaultRequestLock.WaitAsync(context.RequestAborted);
+                            try
+                            {
+                                var vault = context.RequestServices.GetRequiredService<IVaultServiceBridge>();
+                                if (!vault.IsUnlocked && !vault.IsMfaPending)
+                                    _vaultOwner = null;
+                                if (_vaultOwner != null && !string.Equals(_vaultOwner, identity, StringComparison.Ordinal))
+                                {
+                                    Log("Blocked vault request from a different authenticated identity.");
+                                    context.Response.StatusCode = 403;
+                                    await context.Response.WriteAsJsonAsync(new { error = "The vault is unlocked by another identity." });
+                                    return;
+                                }
+                                if (_vaultOwner == null && (vault.IsUnlocked || vault.IsMfaPending))
+                                {
+                                    vault.Lock();
+                                }
+
+                                try
+                                {
+                                    await next();
+                                }
+                                finally
+                                {
+                                    if (vault.IsUnlocked || vault.IsMfaPending)
+                                        _vaultOwner ??= identity;
+                                    else
+                                        _vaultOwner = null;
+                                }
+                            }
+                            finally
+                            {
+                                _vaultRequestLock.Release();
+                            }
+                        });
+
+                        app.Use(async (context, next) =>
+                        {
+                            var path = (context.Request.Path.Value ?? "").TrimEnd('/');
+                            var photoFile = path.Equals("/api/photos/thumbnail", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/photos/full", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/photos/info", StringComparison.OrdinalIgnoreCase);
+                            var photoFolder = path.Equals("/api/photos", StringComparison.OrdinalIgnoreCase);
+                            var mediaFile = path.Equals("/api/stream", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/video/thumbnail", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/subtitles/tracks", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/subtitles/content", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/transcode/check", StringComparison.OrdinalIgnoreCase)
+                                || path.Equals("/api/transcode/stream", StringComparison.OrdinalIgnoreCase);
+
+                            if (photoFile || photoFolder || mediaFile)
+                            {
+                                var requestedPath = context.Request.Query[photoFolder ? "folder" : "path"].ToString();
+                                if (!string.IsNullOrEmpty(requestedPath))
+                                {
+                                    IEnumerable<string> roots;
+                                    if (photoFile || photoFolder)
+                                    {
+                                        roots = await context.RequestServices.GetRequiredService<IImageBrowserBridge>().GetImageFoldersAsync();
+                                    }
+                                    else
+                                    {
+                                        var videoRoots = await context.RequestServices.GetRequiredService<IVideoServiceBridge>().GetVideoFoldersAsync();
+                                        roots = videoRoots.Concat(await RemoteLibraryPathPolicy.GetAudioFoldersAsync());
+                                    }
+                                    if ((photoFile && !RemoteLibraryPathPolicy.IsImageFile(requestedPath))
+                                        || (mediaFile && !RemoteLibraryPathPolicy.IsMediaFile(requestedPath))
+                                        || !RemoteLibraryPathPolicy.IsWithinRoots(requestedPath, roots))
+                                    {
+                                        Log("Blocked remote access to a path outside the configured media libraries or through a link.");
+                                        context.Response.StatusCode = 403;
+                                        await context.Response.WriteAsJsonAsync(new { error = "Path is outside the configured media libraries or traverses a link." });
+                                        return;
+                                    }
+                                }
+                            }
+                            await next();
+                        });
+
                         // Serve embedded PWA static files
                         app.Use(async (context, next) =>
                         {
@@ -489,6 +716,12 @@ public class PlatypusRemoteServer : IDisposable
                         {
                             if (context.Request.Path == "/ws/remote-desktop" && context.WebSockets.IsWebSocketRequest)
                             {
+                                if (!IsAllowedWebSocketOrigin(context))
+                                {
+                                    Log("Blocked Remote Desktop WebSocket with an untrusted origin.");
+                                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                    return;
+                                }
                                 Log("Remote Desktop: client connecting...");
                                 var ws = await context.WebSockets.AcceptWebSocketAsync();
                                 await RemoteDesktop.RemoteDesktopWebSocketHandler.HandleSessionAsync(ws, context.RequestAborted);
@@ -760,15 +993,7 @@ public class PlatypusRemoteServer : IDisposable
 
                                 // Security: Only allow audio and video files
                                 var ext = Path.GetExtension(filePath).ToLowerInvariant();
-                                var allowedExtensions = new[]
-                                {
-                                    // Audio
-                                    ".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".wma",
-                                    // Video
-                                    ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
-                                    ".mpeg", ".mpg", ".m4v", ".3gp", ".ts", ".m2ts"
-                                };
-                                if (!allowedExtensions.Contains(ext))
+                                if (!RemoteLibraryPathPolicy.IsMediaFile(filePath))
                                 {
                                     context.Response.StatusCode = 403;
                                     return;
@@ -1025,7 +1250,7 @@ public class PlatypusRemoteServer : IDisposable
                                     return;
                                 }
                                 await context.Response.WriteAsJsonAsync(vault.GetStatus());
-                            });
+                            }).RequireRateLimiting("vault-unlock");
 
                             endpoints.MapPost("/api/vault/lock", async context =>
                             {
@@ -1058,7 +1283,7 @@ public class PlatypusRemoteServer : IDisposable
                                     return;
                                 }
                                 await context.Response.WriteAsJsonAsync(vault.GetStatus());
-                            });
+                            }).RequireRateLimiting("vault-unlock");
 
                             endpoints.MapPost("/api/vault/mfa/cancel", async context =>
                             {
@@ -1583,7 +1808,9 @@ public class PlatypusRemoteServer : IDisposable
             return false;
 
         context.Response.ContentType = resource.ContentType;
-        context.Response.Headers.Append("Cache-Control", "no-cache");
+        // Always revalidate so remote clients (phones/PWA) never run a stale app.js/index.html.
+        context.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+        context.Response.Headers["Pragma"] = "no-cache";
         await stream.CopyToAsync(context.Response.Body);
         return true;
     }

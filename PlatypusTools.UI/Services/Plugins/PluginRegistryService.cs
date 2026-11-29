@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace PlatypusTools.UI.Services.Plugins
@@ -21,8 +22,7 @@ namespace PlatypusTools.UI.Services.Plugins
         [JsonPropertyName("homepage")] public string? Homepage { get; set; }
     }
 
-    // Reads a signed registry.json from a URL or local file. Verifies SHA-256 of downloaded plugin
-    // against the registry pin before installing. Plugins are dropped into %APPDATA%/PlatypusTools/Plugins/.
+    // Verifies downloaded plugins against the registry's SHA-256 value.
     public class PluginRegistryService
     {
         private static readonly Lazy<PluginRegistryService> _instance = new(() => new PluginRegistryService());
@@ -64,7 +64,22 @@ namespace PlatypusTools.UI.Services.Plugins
 
         public async Task<string> InstallAsync(PluginRegistryEntry entry)
         {
-            if (string.IsNullOrWhiteSpace(entry.DownloadUrl)) throw new InvalidOperationException("No download URL.");
+            ArgumentNullException.ThrowIfNull(entry);
+            if (!Regex.IsMatch(entry.Id ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z")
+                || !Regex.IsMatch(entry.Version ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"))
+                throw new InvalidOperationException("Plugin ID and version must contain only letters, digits, dots, underscores or hyphens.");
+            if (!Uri.TryCreate(entry.DownloadUrl, UriKind.Absolute, out var downloadUri)
+                || downloadUri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(downloadUri.UserInfo))
+                throw new InvalidOperationException("Plugin downloads require an HTTPS URL without embedded credentials.");
+            var expectedHash = entry.Sha256;
+            if (string.IsNullOrEmpty(expectedHash) || !Regex.IsMatch(expectedHash, @"\A[0-9a-fA-F]{64}\z"))
+                throw new InvalidOperationException("A valid SHA-256 value is required to install a plugin.");
+
+            var ext = Path.GetExtension(downloadUri.AbsolutePath);
+            if (string.IsNullOrEmpty(ext)) ext = ".dll";
+            if (!Regex.IsMatch(ext, @"\A\.[A-Za-z0-9]{1,16}\z"))
+                throw new InvalidOperationException("The plugin download has an invalid file extension.");
+
             Directory.CreateDirectory(PluginsDir);
             var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".plg");
             try
@@ -73,17 +88,14 @@ namespace PlatypusTools.UI.Services.Plugins
                 using (var fs = File.Create(tmp))
                     await stream.CopyToAsync(fs);
 
-                if (!string.IsNullOrWhiteSpace(entry.Sha256))
+                using (var sha = SHA256.Create())
+                using (var fs = File.OpenRead(tmp))
                 {
-                    using var sha = SHA256.Create();
-                    using var fs = File.OpenRead(tmp);
                     var hash = Convert.ToHexString(sha.ComputeHash(fs)).ToLowerInvariant();
-                    if (!string.Equals(hash, entry.Sha256.ToLowerInvariant(), StringComparison.Ordinal))
-                        throw new InvalidOperationException($"SHA-256 mismatch. Expected {entry.Sha256}, got {hash}.");
+                    if (!string.Equals(hash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"SHA-256 mismatch. Expected {expectedHash}, got {hash}.");
                 }
 
-                var ext = Path.GetExtension(entry.DownloadUrl);
-                if (string.IsNullOrEmpty(ext)) ext = ".dll";
                 var destFile = Path.Combine(PluginsDir, $"{entry.Id}_{entry.Version}{ext}");
                 File.Copy(tmp, destFile, overwrite: true);
                 return destFile;

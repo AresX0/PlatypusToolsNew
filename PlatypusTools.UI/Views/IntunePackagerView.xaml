@@ -151,6 +151,8 @@
                        FontWeight="SemiBold" Margin="0,0,10,0"/>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="Intune deployment..." Command="{Binding OpenDeploymentCommand}"
+                        Width="145" Height="36" Margin="0,0,10,0"/>
                 <Button Content="📦 Create Package" Command="{Binding CreatePackageCommand}" 
                         MinWidth="180" Height="36" Margin="0,0,10,0"
                         Background="#FF4CAF50" Foreground="White" FontWeight="Bold"

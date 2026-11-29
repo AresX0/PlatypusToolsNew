@@ -44,7 +44,8 @@ namespace PlatypusTools.UI.Views
             try
             {
                 StatusText.Text = "Encrypting & pushing...";
-                await EncryptedClipboardSyncService.Instance.PushAsync(PeerBox.Text.Trim(), TokenBox.Text.Trim(), CurrentKey(), TextArea.Text);
+                await EncryptedClipboardSyncService.Instance.PushAsync(PeerBox.Text.Trim(), TokenBox.Text.Trim(), CurrentKey(), TextArea.Text,
+                    certificateFingerprint: CertificateFingerprintBox.Text.Trim());
                 StatusText.Text = "Pushed.";
             }
             catch (Exception ex) { StatusText.Text = "Push failed: " + ex.Message; }
@@ -55,7 +56,8 @@ namespace PlatypusTools.UI.Views
             try
             {
                 StatusText.Text = "Pulling...";
-                var text = await EncryptedClipboardSyncService.Instance.PullAsync(PeerBox.Text.Trim(), TokenBox.Text.Trim(), CurrentKey());
+                var text = await EncryptedClipboardSyncService.Instance.PullAsync(PeerBox.Text.Trim(), TokenBox.Text.Trim(), CurrentKey(),
+                    certificateFingerprint: CertificateFingerprintBox.Text.Trim());
                 if (text == null) { StatusText.Text = "Nothing to pull or decryption failed."; return; }
                 TextArea.Text = text;
                 StatusText.Text = "Pulled & decrypted.";

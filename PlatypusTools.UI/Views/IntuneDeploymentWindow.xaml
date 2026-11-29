@@ -1,0 +1,154 @@
+<Window x:Class="PlatypusTools.UI.Views.IntuneDeploymentWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Intune deployment" Width="1180" Height="820" MinWidth="850" MinHeight="600"
+        WindowStartupLocation="CenterOwner" Closing="Window_Closing" Closed="Window_Closed">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,10">
+            <TextBlock Text="Intune deployment: preview and confirmation required" FontSize="17" FontWeight="SemiBold"/>
+            <TextBlock Text="Experimental: validate in a test tenant before production. Existing assignments are never replaced."
+                       TextWrapping="Wrap" Margin="0,4"/>
+            <DockPanel IsEnabled="{Binding IsNotBusy}">
+                <TextBlock Text="Tenant ID (GUID):" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBox Text="{Binding TenantId, UpdateSourceTrigger=PropertyChanged}" MinWidth="300"
+                         HorizontalAlignment="Left"/>
+            </DockPanel>
+        </StackPanel>
+
+        <TabControl Grid.Row="1" IsEnabled="{Binding IsNotBusy}">
+            <TabItem Header="Win32 application">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="450">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="Package:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding PackagePath, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <Button Grid.Row="0" Grid.Column="2" Content="Browse..." Command="{Binding BrowsePackageCommand}" Margin="6,3,0,3" Width="90"/>
+                            <TextBlock Grid.Row="1" Text="Display name:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="2" Text="Description:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="3" Text="Publisher:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Publisher, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="4" Text="Install command:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding InstallCommand, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="5" Text="Uninstall command:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding UninstallCommand, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="6" Text="Install context:" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="6" Grid.Column="1" ItemsSource="{Binding Contexts}" SelectedItem="{Binding RunAs}" Margin="0,3" Width="180" HorizontalAlignment="Left"/>
+                            <TextBlock Grid.Row="7" Text="Architecture:" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="7" Grid.Column="1" ItemsSource="{Binding ArchitectureOptions}" SelectedItem="{Binding Architectures}" Margin="0,3" Width="180" HorizontalAlignment="Left"/>
+                            <TextBlock Grid.Row="8" Text="Minimum release:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="8" Grid.Column="1" Text="{Binding MinimumWindows, UpdateSourceTrigger=PropertyChanged}" Margin="0,3" Width="180" HorizontalAlignment="Left"/>
+                            <TextBlock Grid.Row="9" Text="Detection type:" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="9" Grid.Column="1" ItemsSource="{Binding DetectionTypes}" SelectedItem="{Binding DetectionType}" Margin="0,3" Width="180" HorizontalAlignment="Left"/>
+                            <TextBlock Grid.Row="10" Text="File folder:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="10" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding DetectionPath, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"
+                                     ToolTip="For file detection: folder path on the managed device."/>
+                            <TextBlock Grid.Row="11" Text="File/folder name:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="11" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding DetectionName, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"/>
+                            <TextBlock Grid.Row="12" Text="MSI product code:" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="12" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding ProductCode, UpdateSourceTrigger=PropertyChanged}" Margin="0,3"
+                                     ToolTip="For MSI detection: product-code GUID."/>
+                        </Grid>
+                    </ScrollViewer>
+                    <TextBox Grid.Row="1" Text="{Binding PreviewText}" IsReadOnly="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" Margin="0,8" FontFamily="Consolas"/>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="Preview upload" Command="{Binding PreviewUploadCommand}" Width="125" Margin="0,0,8,0"/>
+                        <Button Content="Create application..." Command="{Binding UploadCommand}" Width="160"
+                                Background="#FF4CAF50" Foreground="White"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Store assignments">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="Manifest JSON:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="1" Text="{Binding ManifestPath, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Grid.Column="2" Content="Browse..." Command="{Binding BrowseManifestCommand}" Width="90" Margin="6,0,0,0"/>
+                    </Grid>
+                    <Grid Grid.Row="1" Margin="0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="Group mappings:" VerticalAlignment="Top"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="One symbolic-name=group-GUID per line. GUID references in the manifest need no mapping." TextWrapping="Wrap"/>
+                            <TextBox Text="{Binding GroupMappings, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="65"
+                                     VerticalScrollBarVisibility="Auto" FontFamily="Consolas"/>
+                        </StackPanel>
+                    </Grid>
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding Assignments}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" CanUserDeleteRows="False">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Select" Width="60">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEnabled="{Binding CanSelect}" HorizontalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="App" Binding="{Binding Row.PackageName}" Width="*" MinWidth="130" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="App ID" Binding="{Binding Row.AppId}" Width="235" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="App type" Binding="{Binding Row.AppType}" Width="180" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Description" Binding="{Binding Row.AppDescription}" Width="220" IsReadOnly="True">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                        <Setter Property="ToolTip" Value="{Binding Row.AppDescription}"/>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Group reference" Binding="{Binding Row.GroupReference}" Width="160" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Group" Binding="{Binding Row.GroupName}" Width="160" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Group ID" Binding="{Binding Row.GroupId}" Width="235" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Intent" Binding="{Binding Row.Intent}" Width="95" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="License context" Binding="{Binding LicenseContext}" Width="150" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Status" Binding="{Binding Row.Status}" Width="75" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Details" Binding="{Binding Row.Detail}" Width="2*" MinWidth="180" IsReadOnly="True"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                        <Button Content="Preview assignments" Command="{Binding PreviewAssignmentsCommand}" Width="145" Margin="0,0,8,0"/>
+                        <Button Content="Select ready" Command="{Binding SelectReadyCommand}" Width="100" Margin="0,0,8,0"/>
+                        <Button Content="Clear selection" Command="{Binding ClearSelectionCommand}" Width="110" Margin="0,0,8,0"/>
+                        <Button Content="Apply selected..." Command="{Binding ApplyAssignmentsCommand}" Width="130"
+                                Background="#FFFF9800" Foreground="White"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+            <Button DockPanel.Dock="Right" Content="Cancel operation" Command="{Binding CancelCommand}" Width="130" Margin="8,0,0,0"/>
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
+    </Grid>
+</Window>

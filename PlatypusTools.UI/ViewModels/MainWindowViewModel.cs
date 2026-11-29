@@ -93,6 +93,9 @@ namespace PlatypusTools.UI.ViewModels
         private readonly Lazy<WifiPasswordViewModel> _wifiPassword = new(() => new WifiPasswordViewModel());
         private readonly Lazy<RemoteDashboardViewModel> _remoteDashboard = new(() => new RemoteDashboardViewModel());
         private readonly Lazy<SecurityVaultViewModel> _securityVault = new(() => new SecurityVaultViewModel());
+        private readonly Lazy<SecureBrowserViewModel> _secureBrowser = new(() => new SecureBrowserViewModel());
+        private readonly Lazy<AgentDefenseViewModel> _agentDefense = new(() => new AgentDefenseViewModel());
+        private readonly Lazy<PolicyInspectorViewModel> _policyInspector = new(() => new PolicyInspectorViewModel());
         private readonly Lazy<MediaHubViewModel> _mediaHub = new(() => new MediaHubViewModel());
         private readonly Lazy<RemoteDesktopViewModel> _remoteDesktop = new(() => new RemoteDesktopViewModel());
         private readonly Lazy<MailClientViewModel> _mailClient = new(() => new MailClientViewModel());
@@ -120,7 +123,7 @@ namespace PlatypusTools.UI.ViewModels
                 ExportConfigCommand = new RelayCommand(_ => ExportConfig());
                 ImportConfigCommand = new RelayCommand(_ => ImportConfig());
                 OpenRecentWorkspacesCommand = new RelayCommand(_ => OpenRecentWorkspaces());
-                ExitCommand = new RelayCommand(_ => System.Windows.Application.Current?.Shutdown());
+                ExitCommand = new RelayCommand(_ => App.RequestExit());
                 OpenHelpCommand = new RelayCommand(_ => OpenHelp());
                 OpenArchivedScriptsCommand = new RelayCommand(_ => OpenArchivedScripts());
                 RunArchivedScriptCommand = new RelayCommand(_ => RunArchivedScript());
@@ -224,6 +227,11 @@ namespace PlatypusTools.UI.ViewModels
         public WifiPasswordViewModel WifiPassword => _wifiPassword.Value;
         public RemoteDashboardViewModel RemoteDashboard => _remoteDashboard.Value;
         public SecurityVaultViewModel SecurityVault => _securityVault.Value;
+        public SecureBrowserViewModel SecureBrowser => _secureBrowser.Value;
+        internal Task ShutdownSecureBrowserAsync() =>
+            _secureBrowser.IsValueCreated ? _secureBrowser.Value.ShutdownAsync() : Task.CompletedTask;
+        public AgentDefenseViewModel AgentDefense => _agentDefense.Value;
+        public PolicyInspectorViewModel PolicyInspector => _policyInspector.Value;
         public MediaHubViewModel MediaHub => _mediaHub.Value;
         public RemoteDesktopViewModel RemoteDesktop => _remoteDesktop.Value;
         public MailClientViewModel MailClient => _mailClient.Value;

@@ -12,6 +12,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -39,11 +40,18 @@
                      Background="#FF252525" Foreground="White" BorderBrush="#FF444444" FontFamily="Consolas" />
         </DockPanel>
 
-        <TextBox Grid.Row="4" x:Name="TextArea" AcceptsReturn="True" TextWrapping="Wrap"
+        <DockPanel Grid.Row="4" Margin="0,0,0,8">
+            <TextBlock Text="Peer certificate SHA-256 (optional):" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBox x:Name="CertificateFingerprintBox" Padding="4"
+                     ToolTip="For a self-signed server, enter its SHA-256 certificate fingerprint after verifying it through a trusted channel."
+                     Background="#FF252525" Foreground="White" BorderBrush="#FF444444" FontFamily="Consolas" />
+        </DockPanel>
+
+        <TextBox Grid.Row="5" x:Name="TextArea" AcceptsReturn="True" TextWrapping="Wrap"
                  VerticalScrollBarVisibility="Auto" Background="#FF252525" Foreground="White"
                  BorderBrush="#FF444444" Padding="6" />
 
-        <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,8,0,4">
+        <StackPanel Grid.Row="6" Orientation="Horizontal" Margin="0,8,0,4">
             <Button Content="📤 Encrypt &amp; Push" Width="160" Click="Push_Click"
                     Background="#FF4CAF50" Foreground="White" BorderThickness="0" Padding="6,4" />
             <Button Content="📥 Pull &amp; Decrypt" Width="160" Margin="6,0,0,0" Click="Pull_Click"
@@ -52,7 +60,7 @@
                     Background="#FF9C27B0" Foreground="White" BorderThickness="0" Padding="6,4" />
         </StackPanel>
 
-        <StatusBar Grid.Row="6" Background="#FF252525" Foreground="White">
+        <StatusBar Grid.Row="7" Background="#FF252525" Foreground="White">
             <TextBlock x:Name="StatusText" Text="Ready." />
         </StatusBar>
     </Grid>

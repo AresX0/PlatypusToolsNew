@@ -477,7 +477,7 @@ namespace PlatypusTools.UI.Services
 
                 if (closeApp)
                 {
-                    System.Windows.Application.Current?.Shutdown();
+                    App.RequestExit();
                 }
             }
             catch (Exception ex)

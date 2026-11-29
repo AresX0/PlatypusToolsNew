@@ -1,0 +1,50 @@
+<UserControl x:Class="PlatypusTools.UI.Views.PolicyInspectorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="Policy Inspector" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock Text="Browse Global Secure Access profiles or decode AppLocker / WDAC XML. This tool does not deploy policies."
+                       TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,4,0,8"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="180"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ComboBox ItemsSource="{Binding Modes}" SelectedItem="{Binding Mode}" Margin="0,0,8,0"/>
+                <TextBox Grid.Column="1" Text="{Binding Root, UpdateSourceTrigger=PropertyChanged}" ToolTip="Workspace or policy folder"/>
+                <Button Grid.Column="2" Content="Browse" Command="{Binding BrowseCommand}" Margin="8,0,0,0"/>
+                <Button Grid.Column="3" Content="Refresh" Command="{Binding RefreshCommand}" Margin="8,0,0,0"/>
+            </Grid>
+        </StackPanel>
+        <Grid Grid.Row="1" Margin="0,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" ToolTip="Filter profile paths"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
+                <Button Content="Open" Command="{Binding OpenFileCommand}"/>
+                <Button Content="Folder" Command="{Binding OpenFolderCommand}" Margin="4,0,0,0"/>
+                <Button Content="Export" Command="{Binding ExportCommand}" Margin="4,0,0,0"/>
+            </StackPanel>
+        </Grid>
+        <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" Background="#CCCCCC" Cursor="SizeNS" ResizeDirection="Rows"/>
+        <Grid Grid.Row="3" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+            <ListBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedPath}" Margin="0,0,8,0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <ComboBox ItemsSource="{Binding DecodedPolicies}" SelectedItem="{Binding SelectedPolicy}" DisplayMemberPath="Location"
+                          ToolTip="Select an embedded policy" Margin="0,0,0,6"/>
+                <TextBox Grid.Row="1" Text="{Binding Preview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True"
+                         FontFamily="Consolas" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+            </Grid>
+        </Grid>
+        <TextBlock Grid.Row="4" Text="{Binding Status}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+    </Grid>
+</UserControl>

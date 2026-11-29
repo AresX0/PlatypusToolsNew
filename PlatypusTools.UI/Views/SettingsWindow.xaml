@@ -436,7 +436,7 @@
                         
                         <GroupBox Header="Current Version">
                             <StackPanel Margin="8">
-                                <TextBlock x:Name="CurrentVersionText" Text="Version: 4.0.5.0"/>
+                                <TextBlock x:Name="CurrentVersionText" Text="Version: 4.0.5.2"/>
                                 <TextBlock x:Name="LastCheckText" Text="Last checked: Never" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,4,0,0"/>
                                 <Button Content="Check for Updates Now" MinWidth="180" HorizontalAlignment="Left" Margin="0,12,0,0" Click="CheckUpdates_Click"/>
                             </StackPanel>
@@ -1460,6 +1460,18 @@
                                     <TextBlock x:Name="DepCloudflaredInfo" Grid.Column="2" Text="Checking..." Foreground="{DynamicResource SecondaryTextBrush}"/>
                                     <Button x:Name="DepCloudflaredBtn" Grid.Column="3" Content="Install" MinWidth="180" Click="DepInstallCloudflared_Click"/>
                                 </Grid>
+                                <Grid Margin="0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="30"/>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="DepDockerStatus" Text="⏳" FontSize="14"/>
+                                    <TextBlock Grid.Column="1" Text="Docker Desktop" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="DepDockerInfo" Grid.Column="2" Text="Checking..." Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    <Button Grid.Column="3" Content="Download ↗" MinWidth="120" Click="DepOpenDockerSite_Click"/>
+                                </Grid>
                                 
                                 <Button Content="🔄 Refresh Status" MinWidth="180" HorizontalAlignment="Left" Margin="0,12,0,0" Click="DepRefresh_Click"/>
                             </StackPanel>
@@ -1498,6 +1510,10 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,8">
                                     <Button Content="cloudflared Releases ↗" MinWidth="180" Click="DepOpenCloudflaredSite_Click"/>
                                     <TextBlock Text="Cloudflare tunnel remote access (optional)" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" Margin="12,0,0,0"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,8">
+                                    <Button Content="Docker Desktop ↗" MinWidth="120" Click="DepOpenDockerSite_Click"/>
+                                    <TextBlock Text="Secure Browser (optional)" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" Margin="12,0,0,0"/>
                                 </StackPanel>
                                 <Button Content="📁 Open Tools Folder" MinWidth="180" HorizontalAlignment="Left" Margin="0,12,0,0" Click="DepOpenToolsFolder_Click"/>
                             </StackPanel>

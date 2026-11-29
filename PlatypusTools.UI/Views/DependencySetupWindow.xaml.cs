@@ -105,6 +105,7 @@ namespace PlatypusTools.UI.Views
                 CloudflaredInstallBtn.IsEnabled = true;
                 CloudflaredInstallBtn.Content = "Install";
             }
+            DockerStatus.Text = _lastResult.DockerInstalled ? "✅" : "⬜";
             
             // Update status message
             if (_lastResult.AllDependenciesMet)
@@ -247,6 +248,15 @@ namespace PlatypusTools.UI.Views
             Process.Start(new ProcessStartInfo
             {
                 FileName = "https://github.com/cloudflare/cloudflared/releases",
+                UseShellExecute = true
+            });
+        }
+
+        private void OpenDockerSite_Click(object sender, RoutedEventArgs e)
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = _checker.GetDockerDownloadUrl(),
                 UseShellExecute = true
             });
         }

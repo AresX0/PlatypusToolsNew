@@ -537,6 +537,18 @@
                              Visibility="{Binding SecurityVault, Source={x:Static services:TabVisibilityService.Instance}}">
                         <controls:LazyTabContent ViewType="{x:Type views:SecurityVaultView}" ViewDataContext="{Binding SecurityVault}" />
                     </TabItem>
+                    <TabItem Header="Secure Browser"
+                             Visibility="{Binding SecureBrowser, Source={x:Static services:TabVisibilityService.Instance}}">
+                        <controls:LazyTabContent ViewType="{x:Type views:SecureBrowserView}" ViewDataContext="{Binding SecureBrowser}" />
+                    </TabItem>
+                    <TabItem Header="AI Agent Defense"
+                             Visibility="{Binding AgentDefense, Source={x:Static services:TabVisibilityService.Instance}}">
+                        <controls:LazyTabContent ViewType="{x:Type views:AgentDefenseView}" ViewDataContext="{Binding AgentDefense}" />
+                    </TabItem>
+                    <TabItem Header="Policy Inspector"
+                             Visibility="{Binding PolicyInspector, Source={x:Static services:TabVisibilityService.Instance}}">
+                        <controls:LazyTabContent ViewType="{x:Type views:PolicyInspectorView}" ViewDataContext="{Binding PolicyInspector}" />
+                    </TabItem>
                     <TabItem Header="🔑 SSH Key Manager"
                              Visibility="{Binding SshKeyManager, Source={x:Static services:TabVisibilityService.Instance}}">
                         <controls:LazyTabContent ViewType="{x:Type views:SshKeyManagerView}" ViewDataContext="{Binding SshKeyManager}" />

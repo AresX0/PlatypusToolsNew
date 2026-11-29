@@ -214,6 +214,22 @@ namespace PlatypusTools.UI
             }));
         }
 
+        public static void RequestExit()
+        {
+            var application = Current;
+            if (application is null)
+                return;
+            if (!application.Dispatcher.CheckAccess())
+            {
+                application.Dispatcher.Invoke(RequestExit);
+                return;
+            }
+            if (application.MainWindow is MainWindow window)
+                window.RequestExit();
+            else
+                application.Shutdown();
+        }
+
         protected override void OnExit(ExitEventArgs e)
         {
             // Phase 1.5 — mark clean shutdown so next launch doesn't show the recovery prompt.

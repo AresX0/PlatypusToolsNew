@@ -127,8 +127,10 @@ public class EntraIdTokenValidator
 
             // Extract authentication context
             var acrs = principal.FindFirst("acrs")?.Value;
-            var tid = principal.FindFirst("tid")?.Value;
-            var oid = principal.FindFirst("oid")?.Value;
+            var tid = principal.FindFirst("tid")?.Value
+                   ?? principal.FindFirst("http://schemas.microsoft.com/identity/claims/tenantid")?.Value;
+            var oid = principal.FindFirst("oid")?.Value
+                   ?? principal.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")?.Value;
 
             return EntraIdAuthResult.Success(email, "Token validated", new Dictionary<string, string?>
             {
@@ -137,6 +139,7 @@ public class EntraIdTokenValidator
                 ["oid"] = oid,
                 ["acrs"] = acrs,
                 ["sub"] = principal.FindFirst("sub")?.Value
+                    ?? principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             });
         }
         catch (SecurityTokenExpiredException)

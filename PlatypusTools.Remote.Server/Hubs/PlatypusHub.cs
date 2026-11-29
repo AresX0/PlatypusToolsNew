@@ -15,18 +15,18 @@ public class PlatypusHub : Hub
 {
     private readonly IRemoteAudioService _audioService;
     private readonly ISessionManager _sessionManager;
-    private readonly IVaultService _vaultService;
+    private readonly IVaultServiceFactory _vaultServiceFactory;
     private readonly ILogger<PlatypusHub> _logger;
 
     public PlatypusHub(
         IRemoteAudioService audioService,
         ISessionManager sessionManager,
-        IVaultService vaultService,
+        IVaultServiceFactory vaultServiceFactory,
         ILogger<PlatypusHub> logger)
     {
         _audioService = audioService;
         _sessionManager = sessionManager;
-        _vaultService = vaultService;
+        _vaultServiceFactory = vaultServiceFactory;
         _logger = logger;
     }
 
@@ -226,22 +226,22 @@ public class PlatypusHub : Hub
     /// </summary>
     public VaultStatusDto GetVaultStatus()
     {
-        return _vaultService.GetStatus();
+        return UseVault(service => service.GetStatus(), requireUnlocked: false);
     }
 
     /// <summary>
     /// Unlock vault with master password
     /// </summary>
-    public VaultStatusDto? UnlockVault(string masterPassword)
+    public VaultStatusDto UnlockVault(string masterPassword)
     {
-        var success = _vaultService.Unlock(masterPassword);
-        if (!success)
+        var service = GetVaultService();
+        if (!service.Unlock(masterPassword))
         {
             _logger.LogWarning("Failed vault unlock attempt from {ConnectionId}", Context.ConnectionId);
-            return null;
+            throw new HubException("Vault unlock failed.");
         }
         _logger.LogInformation("Vault unlocked by {ConnectionId}", Context.ConnectionId);
-        return _vaultService.GetStatus();
+        return service.GetStatus();
     }
 
     /// <summary>
@@ -249,7 +249,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public void LockVault()
     {
-        _vaultService.Lock();
+        GetVaultService().Lock();
         _logger.LogInformation("Vault locked by {ConnectionId}", Context.ConnectionId);
     }
 
@@ -258,8 +258,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public List<VaultItemDto>? GetVaultItems(string? filter, int? type, string? folderId)
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.GetItems(filter, type, folderId);
+        return UseVault(service => service.GetItems(filter, type, folderId));
     }
 
     /// <summary>
@@ -267,8 +266,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public VaultItemDto? GetVaultItem(string id)
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.GetItem(id);
+        return UseVault(service => service.GetItem(id));
     }
 
     /// <summary>
@@ -276,8 +274,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public VaultItemDto? AddVaultItem(AddVaultItemRequest request)
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.AddItem(request);
+        return UseVault(service => service.AddItem(request));
     }
 
     /// <summary>
@@ -285,8 +282,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public bool DeleteVaultItem(string id)
     {
-        if (!_vaultService.IsUnlocked) return false;
-        return _vaultService.DeleteItem(id);
+        return UseVault(service => service.DeleteItem(id));
     }
 
     /// <summary>
@@ -294,8 +290,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public List<VaultFolderDto>? GetVaultFolders()
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.GetFolders();
+        return UseVault(service => service.GetFolders());
     }
 
     /// <summary>
@@ -303,8 +298,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public List<AuthenticatorEntryDto>? GetAuthenticatorEntries()
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.GetAuthenticatorEntries();
+        return UseVault(service => service.GetAuthenticatorEntries());
     }
 
     /// <summary>
@@ -312,8 +306,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public AuthenticatorEntryDto? AddAuthenticatorEntry(AddAuthenticatorRequest request)
     {
-        if (!_vaultService.IsUnlocked) return null;
-        return _vaultService.AddAuthenticatorEntry(request);
+        return UseVault(service => service.AddAuthenticatorEntry(request));
     }
 
     /// <summary>
@@ -321,8 +314,7 @@ public class PlatypusHub : Hub
     /// </summary>
     public bool DeleteAuthenticatorEntry(string id)
     {
-        if (!_vaultService.IsUnlocked) return false;
-        return _vaultService.DeleteAuthenticatorEntry(id);
+        return UseVault(service => service.DeleteAuthenticatorEntry(id));
     }
 
     /// <summary>
@@ -330,7 +322,33 @@ public class PlatypusHub : Hub
     /// </summary>
     public string GeneratePassword(GeneratePasswordRequest request)
     {
-        return _vaultService.GeneratePassword(request);
+        return UseVault(service => service.GeneratePassword(request), requireUnlocked: false);
+    }
+
+    private IVaultService GetVaultService()
+    {
+        return _vaultServiceFactory.ForPrincipal(Context.User)
+            ?? throw new HubException("Authenticated identity is missing issuer, tenant, or user ID claims.");
+    }
+
+    private T UseVault<T>(Func<IVaultService, T> operation, bool requireUnlocked = true)
+    {
+        var service = GetVaultService();
+        if (requireUnlocked && !service.IsUnlocked)
+            throw new HubException("Vault is locked for this authenticated identity.");
+
+        try
+        {
+            return operation(service);
+        }
+        catch (VaultWriteConflictException ex)
+        {
+            throw new HubException(ex.Message);
+        }
+        catch (VaultLockedException)
+        {
+            throw new HubException("Vault is locked for this authenticated identity.");
+        }
     }
 
     private async Task BroadcastNowPlaying()

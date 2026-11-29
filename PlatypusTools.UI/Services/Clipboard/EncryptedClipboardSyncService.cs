@@ -1,8 +1,11 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -17,17 +20,41 @@ namespace PlatypusTools.UI.Services.ClipboardSync
         private static readonly Lazy<EncryptedClipboardSyncService> _instance = new(() => new EncryptedClipboardSyncService());
         public static EncryptedClipboardSyncService Instance => _instance.Value;
 
-        private readonly HttpClient _http;
-
-        public EncryptedClipboardSyncService()
+        internal static byte[]? ParseCertificatePin(string? fingerprint)
         {
-#pragma warning disable CA2000 // handler ownership transferred to HttpClient
+            if (string.IsNullOrWhiteSpace(fingerprint)) return null;
+            try
+            {
+                var pin = Convert.FromHexString(fingerprint.Replace(":", "").Replace(" ", ""));
+                if (pin.Length == 32) return pin;
+            }
+            catch (FormatException) { }
+            throw new ArgumentException("The certificate fingerprint must be a SHA-256 fingerprint (64 hexadecimal digits).");
+        }
+
+        internal static bool IsCertificateTrusted(X509Certificate2? certificate, SslPolicyErrors errors, byte[]? pin)
+        {
+            if (pin == null) return errors == SslPolicyErrors.None;
+            if (certificate == null) return false;
+            var now = DateTime.UtcNow;
+            if (now < certificate.NotBefore.ToUniversalTime() || now > certificate.NotAfter.ToUniversalTime())
+                return false;
+            return CryptographicOperations.FixedTimeEquals(SHA256.HashData(certificate.RawData), pin);
+        }
+
+        private static HttpClient CreateClient(string peerBaseUrl, string? fingerprint)
+        {
+            if (!Uri.TryCreate(peerBaseUrl, UriKind.Absolute, out var peer)
+                || peer.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(peer.UserInfo))
+                throw new ArgumentException("The peer URL must be an HTTPS URL without embedded credentials.");
+            var pin = ParseCertificatePin(fingerprint);
             var handler = new HttpClientHandler
             {
-                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+                AllowAutoRedirect = false,
+                ServerCertificateCustomValidationCallback = (_, certificate, _, errors) =>
+                    IsCertificateTrusted(certificate, errors, pin)
             };
-#pragma warning restore CA2000
-            _http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(15) };
+            return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(15) };
         }
 
         public string KeyFilePath => Path.Combine(
@@ -69,8 +96,10 @@ namespace PlatypusTools.UI.Services.ClipboardSync
             return plain;
         }
 
-        public async Task PushAsync(string peerBaseUrl, string apiToken, byte[] key, string text, CancellationToken ct = default)
+        public async Task PushAsync(string peerBaseUrl, string apiToken, byte[] key, string text,
+            CancellationToken ct = default, string? certificateFingerprint = null)
         {
+            using var http = CreateClient(peerBaseUrl, certificateFingerprint);
             var (nonce, cipher, tag) = Encrypt(key, Encoding.UTF8.GetBytes(text));
             var payload = new
             {
@@ -84,16 +113,19 @@ namespace PlatypusTools.UI.Services.ClipboardSync
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
             };
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
-            using var resp = await _http.SendAsync(req, ct);
+            using var resp = await http.SendAsync(req, ct);
             resp.EnsureSuccessStatusCode();
         }
 
-        public async Task<string?> PullAsync(string peerBaseUrl, string apiToken, byte[] key, CancellationToken ct = default)
+        public async Task<string?> PullAsync(string peerBaseUrl, string apiToken, byte[] key,
+            CancellationToken ct = default, string? certificateFingerprint = null)
         {
+            using var http = CreateClient(peerBaseUrl, certificateFingerprint);
             using var req = new HttpRequestMessage(HttpMethod.Get, peerBaseUrl.TrimEnd('/') + "/api/v1/clipboard");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
-            using var resp = await _http.SendAsync(req, ct);
-            if (!resp.IsSuccessStatusCode) return null;
+            using var resp = await http.SendAsync(req, ct);
+            if (resp.StatusCode == HttpStatusCode.NoContent) return null;
+            resp.EnsureSuccessStatusCode();
             var json = await resp.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;

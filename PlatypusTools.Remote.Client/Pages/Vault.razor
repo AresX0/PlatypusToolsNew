@@ -34,7 +34,17 @@
                 <input type="password" class="vault-input" placeholder="Master Password"
                        @bind="_masterPassword" @bind:event="oninput"
                        @onkeydown="OnUnlockKeyDown" autofocus />
-                <button class="vault-btn vault-btn-primary" @onclick="UnlockAsync" disabled="@_unlocking">
+                @if (_status.MfaRequired && _status.MfaSupportedRemotely)
+                {
+                    <input type="text" class="vault-input" placeholder="Authenticator code"
+                           inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+                           @bind="_mfaCode" @bind:event="oninput" @onkeydown="OnUnlockKeyDown" />
+                }
+                @if (_status.MfaRequired && !_status.MfaSupportedRemotely)
+                {
+                    <p>Remote unlock is unavailable for Windows Hello or an unreadable MFA configuration. Use the desktop vault.</p>
+                }
+                <button class="vault-btn vault-btn-primary" @onclick="UnlockAsync" disabled="@(_unlocking || (_status.MfaRequired && !_status.MfaSupportedRemotely))">
                     @if (_unlocking)
                     {
                         <span>Unlocking...</span>
@@ -439,6 +449,7 @@
     private bool _loading = true;
     private VaultStatusDto? _status;
     private string _masterPassword = string.Empty;
+    private string _mfaCode = string.Empty;
     private bool _unlocking;
     private string? _unlockError;
     private string _activeTab = "items";
@@ -495,7 +506,8 @@
         _unlockError = null;
         StateHasChanged();
 
-        var (success, error) = await VaultApi.UnlockAsync(_masterPassword);
+        var (success, error) = await VaultApi.UnlockAsync(_masterPassword, _mfaCode.Trim());
+        _mfaCode = string.Empty;
         if (success)
         {
             _status = VaultApi.CurrentStatus;

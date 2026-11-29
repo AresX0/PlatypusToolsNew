@@ -8,12 +8,12 @@ namespace PlatypusTools.Remote.Server.Services;
 /// <summary>
 /// Server-side vault service that reads the same encrypted vault file as the WPF app.
 /// Uses AES-256-CBC with PBKDF2 key derivation and HMAC-SHA256 integrity verification.
-/// The vault is unlocked per-session with the user's master password over HTTPS.
+/// Each instance holds unlocked state for only one authenticated identity.
 /// </summary>
 public interface IVaultService
 {
     VaultStatusDto GetStatus();
-    bool Unlock(string masterPassword);
+    bool Unlock(string masterPassword, string? mfaCode = null);
     void Lock();
     bool IsUnlocked { get; }
     List<VaultItemDto> GetItems(string? filter = null, int? typeFilter = null, string? folderId = null);
@@ -29,6 +29,21 @@ public interface IVaultService
     int GetTotpRemainingSeconds(int period = 30);
 }
 
+public sealed class VaultLockedException : InvalidOperationException
+{
+    public VaultLockedException() : base("Vault is locked for this authenticated identity.")
+    {
+    }
+}
+
+public sealed class VaultWriteConflictException : IOException
+{
+    public VaultWriteConflictException()
+        : base("The encrypted vault changed since it was unlocked. Unlock it again before retrying.")
+    {
+    }
+}
+
 public class VaultService : IVaultService, IDisposable
 {
     private const int SaltSize = 32;
@@ -36,10 +51,13 @@ public class VaultService : IVaultService, IDisposable
     private const int IvSize = 16;
 
     private readonly ILogger<VaultService> _logger;
+    private static readonly object VaultFileLock = new();
     private readonly object _lock = new();
 
     private byte[]? _masterKey;
     private byte[]? _macKey;
+    private byte[]? _loadedRevision;
+    private string? _mfaRevision;
     private VaultDatabaseInternal? _vault;
     private string? _vaultPath;
     private DateTime _lastActivity;
@@ -60,12 +78,28 @@ public class VaultService : IVaultService, IDisposable
     };
 
     public VaultService(ILogger<VaultService> logger)
+        : this(logger, null)
+    {
+    }
+
+    internal VaultService(ILogger<VaultService> logger, string? vaultPath)
     {
         _logger = logger;
+        _vaultPath = vaultPath;
         _autoLockTimer = new Timer(CheckAutoLock, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
 
-    public bool IsUnlocked => _masterKey != null && _vault != null;
+    public bool IsUnlocked
+    {
+        get
+        {
+            lock (_lock)
+            {
+                LockIfMfaChanged(ReadMfaConfiguration().Revision);
+                return _masterKey != null && _vault != null;
+            }
+        }
+    }
 
     private string GetVaultPath()
     {
@@ -82,23 +116,30 @@ public class VaultService : IVaultService, IDisposable
 
     public VaultStatusDto GetStatus()
     {
-        var exists = File.Exists(GetVaultPath());
-        return new VaultStatusDto
+        lock (_lock)
         {
-            VaultExists = exists,
-            IsUnlocked = IsUnlocked,
-            ItemCount = _vault?.Items.Count ?? 0,
-            AuthenticatorCount = _vault?.AuthenticatorEntries.Count ?? 0,
-            FolderCount = _vault?.Folders.Count ?? 0,
-        };
+            var mfa = ReadMfaConfiguration();
+            LockIfMfaChanged(mfa.Revision);
+            return new VaultStatusDto
+            {
+                VaultExists = File.Exists(GetVaultPath()),
+                IsUnlocked = _masterKey != null && _vault != null,
+                MfaRequired = mfa.Required,
+                MfaSupportedRemotely = mfa.RemoteSupported,
+                ItemCount = _vault?.Items.Count ?? 0,
+                AuthenticatorCount = _vault?.AuthenticatorEntries.Count ?? 0,
+                FolderCount = _vault?.Folders.Count ?? 0,
+            };
+        }
     }
 
-    public bool Unlock(string masterPassword)
+    public bool Unlock(string masterPassword, string? mfaCode = null)
     {
         lock (_lock)
         {
             try
             {
+                Lock();
                 var path = GetVaultPath();
                 if (!File.Exists(path))
                 {
@@ -106,7 +147,10 @@ public class VaultService : IVaultService, IDisposable
                     return false;
                 }
 
-                var json = File.ReadAllText(path);
+                byte[] encryptedBytes;
+                lock (VaultFileLock)
+                    encryptedBytes = File.ReadAllBytes(path);
+                var json = Encoding.UTF8.GetString(encryptedBytes);
                 var encryptedFile = JsonSerializer.Deserialize<EncryptedVaultFileInternal>(json, VaultFileJsonOptions);
                 if (encryptedFile == null)
                 {
@@ -130,10 +174,21 @@ public class VaultService : IVaultService, IDisposable
                     return false;
                 }
 
+                var mfa = ReadMfaConfiguration();
+                if (mfa.Required && (!mfa.RemoteSupported
+                    || !VerifyMfaCode(mfa.Configuration!, masterPassword, mfaCode)))
+                {
+                    Lock();
+                    _logger.LogWarning("Vault unlock rejected: required MFA was not verified.");
+                    return false;
+                }
+
                 // Decrypt
                 var plaintext = DecryptAes(ciphertext, iv);
                 _vault = JsonSerializer.Deserialize<VaultDatabaseInternal>(plaintext, JsonOptions)
                     ?? new VaultDatabaseInternal();
+                _loadedRevision = SHA256.HashData(encryptedBytes);
+                _mfaRevision = mfa.Revision;
 
                 _lastActivity = DateTime.UtcNow;
                 _logger.LogInformation("Vault unlocked: {Items} items, {Auth} authenticator entries",
@@ -164,180 +219,208 @@ public class VaultService : IVaultService, IDisposable
                 _macKey = null;
             }
             _vault = null;
+            _loadedRevision = null;
+            _mfaRevision = null;
+            _lastActivity = DateTime.MinValue;
         }
     }
 
     public List<VaultItemDto> GetItems(string? filter = null, int? typeFilter = null, string? folderId = null)
     {
-        TouchActivity();
-        if (_vault == null) return new();
-
-        var query = _vault.Items.AsEnumerable();
-
-        if (typeFilter.HasValue)
-            query = query.Where(i => i.Type == typeFilter.Value);
-
-        if (!string.IsNullOrEmpty(folderId))
-            query = query.Where(i => i.FolderId == folderId);
-
-        if (!string.IsNullOrEmpty(filter))
+        lock (_lock)
         {
-            var f = filter.ToLowerInvariant();
-            query = query.Where(i =>
-                (i.Name?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (i.Login?.Username?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (i.Login?.Uris?.Any(u => u.Uri?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ?? false) ||
-                (i.Notes?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false));
-        }
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
 
-        return query.Select(MapToDto).ToList();
+            var query = _vault.Items.AsEnumerable();
+
+            if (typeFilter.HasValue)
+                query = query.Where(i => i.Type == typeFilter.Value);
+
+            if (!string.IsNullOrEmpty(folderId))
+                query = query.Where(i => i.FolderId == folderId);
+
+            if (!string.IsNullOrEmpty(filter))
+            {
+                var f = filter.ToLowerInvariant();
+                query = query.Where(i =>
+                    (i.Name?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (i.Login?.Username?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (i.Login?.Uris?.Any(u => u.Uri?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false) ?? false) ||
+                    (i.Notes?.Contains(f, StringComparison.OrdinalIgnoreCase) ?? false));
+            }
+
+            return query.Select(MapToDto).ToList();
+        }
     }
 
     public VaultItemDto? GetItem(string id)
     {
-        TouchActivity();
-        var item = _vault?.Items.FirstOrDefault(i => i.Id == id);
-        return item != null ? MapToDto(item) : null;
+        lock (_lock)
+        {
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+            var item = _vault.Items.FirstOrDefault(i => i.Id == id);
+            return item != null ? MapToDto(item) : null;
+        }
     }
 
     public VaultItemDto AddItem(AddVaultItemRequest request)
     {
-        TouchActivity();
-        if (_vault == null) throw new InvalidOperationException("Vault is locked");
+        lock (_lock)
+        {
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
 
-        var item = new VaultItemInternal
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            Type = request.Type,
-            Name = request.Name,
-            Notes = request.Notes,
-            FolderId = request.FolderId,
-            Favorite = request.Favorite,
-            CreatedAt = DateTime.UtcNow,
-            ModifiedAt = DateTime.UtcNow,
-        };
+            var item = new VaultItemInternal
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Type = request.Type,
+                Name = request.Name,
+                Notes = request.Notes,
+                FolderId = request.FolderId,
+                Favorite = request.Favorite,
+                CreatedAt = DateTime.UtcNow,
+                ModifiedAt = DateTime.UtcNow,
+            };
 
-        if (request.Type == 1) // Login
-        {
-            item.Login = new LoginDataInternal
+            if (request.Type == 1) // Login
             {
-                Username = request.Username,
-                Password = request.Password,
-                TotpSecret = request.TotpSecret,
-                Uris = request.Uris?.Select(u => new LoginUriInternal { Uri = u }).ToList() ?? new()
-            };
-        }
-        else if (request.Type == 3) // Card
-        {
-            item.Card = new CardDataInternal
+                item.Login = new LoginDataInternal
+                {
+                    Username = request.Username,
+                    Password = request.Password,
+                    TotpSecret = request.TotpSecret,
+                    Uris = request.Uris?.Select(u => new LoginUriInternal { Uri = u }).ToList() ?? new()
+                };
+            }
+            else if (request.Type == 3) // Card
             {
-                CardholderName = request.CardholderName,
-                Brand = request.CardBrand,
-                Number = request.CardNumber,
-                ExpMonth = request.CardExpMonth,
-                ExpYear = request.CardExpYear,
-                Code = request.CardCode,
-            };
-        }
-        else if (request.Type == 4) // Identity
-        {
-            item.Identity = new IdentityDataInternal
+                item.Card = new CardDataInternal
+                {
+                    CardholderName = request.CardholderName,
+                    Brand = request.CardBrand,
+                    Number = request.CardNumber,
+                    ExpMonth = request.CardExpMonth,
+                    ExpYear = request.CardExpYear,
+                    Code = request.CardCode,
+                };
+            }
+            else if (request.Type == 4) // Identity
             {
-                FirstName = request.IdentityFirstName,
-                LastName = request.IdentityLastName,
-                Email = request.IdentityEmail,
-                Phone = request.IdentityPhone,
-                Company = request.IdentityCompany,
-            };
-        }
+                item.Identity = new IdentityDataInternal
+                {
+                    FirstName = request.IdentityFirstName,
+                    LastName = request.IdentityLastName,
+                    Email = request.IdentityEmail,
+                    Phone = request.IdentityPhone,
+                    Company = request.IdentityCompany,
+                };
+            }
 
-        _vault.Items.Add(item);
-        SaveVault();
-        return MapToDto(item);
+            _vault.Items.Add(item);
+            SaveVault();
+            return MapToDto(item);
+        }
     }
 
     public bool DeleteItem(string id)
     {
-        TouchActivity();
-        if (_vault == null) return false;
-        var item = _vault.Items.FirstOrDefault(i => i.Id == id);
-        if (item == null) return false;
-        _vault.Items.Remove(item);
-        SaveVault();
-        return true;
+        lock (_lock)
+        {
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+            var item = _vault.Items.FirstOrDefault(i => i.Id == id);
+            if (item == null) return false;
+            _vault.Items.Remove(item);
+            SaveVault();
+            return true;
+        }
     }
 
     public List<VaultFolderDto> GetFolders()
     {
-        TouchActivity();
-        return _vault?.Folders.Select(f => new VaultFolderDto { Id = f.Id, Name = f.Name }).ToList() ?? new();
+        lock (_lock)
+        {
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+            return _vault.Folders.Select(f => new VaultFolderDto { Id = f.Id, Name = f.Name }).ToList();
+        }
     }
 
     public List<AuthenticatorEntryDto> GetAuthenticatorEntries()
     {
-        TouchActivity();
-        if (_vault == null) return new();
-
-        var period = 30;
-        return _vault.AuthenticatorEntries.Select(a => new AuthenticatorEntryDto
+        lock (_lock)
         {
-            Id = a.Id,
-            Issuer = a.Issuer,
-            AccountName = a.AccountName,
-            CurrentCode = GenerateTotpCode(a.Secret, a.Digits, a.Period, a.Algorithm),
-            TimeRemaining = GetTotpRemainingSeconds(a.Period),
-            Digits = a.Digits,
-            Period = a.Period,
-        }).ToList();
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+
+            return _vault.AuthenticatorEntries.Select(a => new AuthenticatorEntryDto
+            {
+                Id = a.Id,
+                Issuer = a.Issuer,
+                AccountName = a.AccountName,
+                CurrentCode = GenerateTotpCode(a.Secret, a.Digits, a.Period, a.Algorithm),
+                TimeRemaining = GetTotpRemainingSeconds(a.Period),
+                Digits = a.Digits,
+                Period = a.Period,
+            }).ToList();
+        }
     }
 
     public AuthenticatorEntryDto? AddAuthenticatorEntry(AddAuthenticatorRequest request)
     {
-        TouchActivity();
-        if (_vault == null) return null;
-
-        AuthenticatorEntryInternal? entry;
-
-        if (!string.IsNullOrEmpty(request.OtpAuthUri))
+        lock (_lock)
         {
-            entry = ParseOtpAuthUri(request.OtpAuthUri);
-            if (entry == null) return null;
-        }
-        else
-        {
-            if (string.IsNullOrWhiteSpace(request.Secret)) return null;
-            entry = new AuthenticatorEntryInternal
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+
+            AuthenticatorEntryInternal? entry;
+
+            if (!string.IsNullOrEmpty(request.OtpAuthUri))
             {
-                Issuer = request.Issuer ?? "",
-                AccountName = request.AccountName ?? "",
-                Secret = CleanBase32(request.Secret),
+                entry = ParseOtpAuthUri(request.OtpAuthUri);
+                if (entry == null) return null;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(request.Secret)) return null;
+                entry = new AuthenticatorEntryInternal
+                {
+                    Issuer = request.Issuer ?? "",
+                    AccountName = request.AccountName ?? "",
+                    Secret = CleanBase32(request.Secret),
+                };
+            }
+
+            _vault.AuthenticatorEntries.Add(entry);
+            SaveVault();
+
+            return new AuthenticatorEntryDto
+            {
+                Id = entry.Id,
+                Issuer = entry.Issuer,
+                AccountName = entry.AccountName,
+                CurrentCode = GenerateTotpCode(entry.Secret, entry.Digits, entry.Period, entry.Algorithm),
+                TimeRemaining = GetTotpRemainingSeconds(entry.Period),
+                Digits = entry.Digits,
+                Period = entry.Period,
             };
         }
-
-        _vault.AuthenticatorEntries.Add(entry);
-        SaveVault();
-
-        return new AuthenticatorEntryDto
-        {
-            Id = entry.Id,
-            Issuer = entry.Issuer,
-            AccountName = entry.AccountName,
-            CurrentCode = GenerateTotpCode(entry.Secret, entry.Digits, entry.Period, entry.Algorithm),
-            TimeRemaining = GetTotpRemainingSeconds(entry.Period),
-            Digits = entry.Digits,
-            Period = entry.Period,
-        };
     }
 
     public bool DeleteAuthenticatorEntry(string id)
     {
-        TouchActivity();
-        if (_vault == null) return false;
-        var entry = _vault.AuthenticatorEntries.FirstOrDefault(a => a.Id == id);
-        if (entry == null) return false;
-        _vault.AuthenticatorEntries.Remove(entry);
-        SaveVault();
-        return true;
+        lock (_lock)
+        {
+            TouchActivity();
+            if (_vault == null) throw new VaultLockedException();
+            var entry = _vault.AuthenticatorEntries.FirstOrDefault(a => a.Id == id);
+            if (entry == null) return false;
+            _vault.AuthenticatorEntries.Remove(entry);
+            SaveVault();
+            return true;
+        }
     }
 
     public string GeneratePassword(GeneratePasswordRequest request)
@@ -360,13 +443,16 @@ public class VaultService : IVaultService, IDisposable
     }
 
     public string GenerateTotpCode(string base32Secret, int digits = 6, int period = 30, string algorithm = "SHA1")
+        => GenerateTotpCodeAtTime(base32Secret, DateTimeOffset.UtcNow, digits, period, algorithm);
+
+    private static string GenerateTotpCodeAtTime(string base32Secret, DateTimeOffset time, int digits = 6, int period = 30, string algorithm = "SHA1")
     {
         if (string.IsNullOrWhiteSpace(base32Secret)) return "";
 
         try
         {
             var secretBytes = Base32Decode(CleanBase32(base32Secret));
-            var timeStep = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / period;
+            var timeStep = time.ToUnixTimeSeconds() / period;
             var timeBytes = BitConverter.GetBytes((long)timeStep);
             if (BitConverter.IsLittleEndian) Array.Reverse(timeBytes);
 
@@ -404,14 +490,106 @@ public class VaultService : IVaultService, IDisposable
 
     #region Private helpers
 
-    private void TouchActivity() => _lastActivity = DateTime.UtcNow;
+    private (bool Required, bool RemoteSupported, VaultMfaConfiguration? Configuration, string? Revision) ReadMfaConfiguration()
+    {
+        var path = Path.Combine(Path.GetDirectoryName(GetVaultPath())!, "mfa_config.json");
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            var config = JsonSerializer.Deserialize<VaultMfaConfiguration>(bytes, VaultFileJsonOptions);
+            if (config?.Enabled is null || config.Type is null)
+                throw new JsonException("MFA configuration is incomplete.");
+            var revision = Convert.ToHexString(SHA256.HashData(bytes));
+            if (!config.Enabled.Value)
+                return (false, true, config, revision);
+            return (true, config.Type == 1, config, revision);
+        }
+        catch (FileNotFoundException)
+        {
+            return (false, true, null, "absent");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogError(ex, "Unable to read vault MFA configuration; remote unlock is disabled.");
+            return (true, false, null, null);
+        }
+    }
+
+    private static bool VerifyMfaCode(VaultMfaConfiguration config, string password, string? code)
+    {
+        if (code is null || code.Length != 6 || code.Any(c => c < '0' || c > '9')
+            || string.IsNullOrWhiteSpace(config.EncryptedTotpSecret)
+            || string.IsNullOrWhiteSpace(config.TotpSalt)
+            || string.IsNullOrWhiteSpace(config.TotpIv))
+            return false;
+
+        byte[]? key = null;
+        byte[]? plaintext = null;
+        try
+        {
+            key = Rfc2898DeriveBytes.Pbkdf2(password, Convert.FromBase64String(config.TotpSalt),
+                600000, HashAlgorithmName.SHA256, 32);
+            using var aes = Aes.Create();
+            aes.Key = key;
+            aes.IV = Convert.FromBase64String(config.TotpIv);
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            using var decryptor = aes.CreateDecryptor();
+            var encrypted = Convert.FromBase64String(config.EncryptedTotpSecret);
+            plaintext = decryptor.TransformFinalBlock(encrypted, 0, encrypted.Length);
+            var secret = Encoding.UTF8.GetString(plaintext);
+            var supplied = Encoding.ASCII.GetBytes(code);
+            var now = DateTimeOffset.UtcNow;
+            return Enumerable.Range(-1, 3).Any(offset =>
+                CryptographicOperations.FixedTimeEquals(
+                    supplied,
+                    Encoding.ASCII.GetBytes(GenerateTotpCodeAtTime(secret, now.AddSeconds(offset * 30)))));
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (key != null) CryptographicOperations.ZeroMemory(key);
+            if (plaintext != null) CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private sealed class VaultMfaConfiguration
+    {
+        public bool? Enabled { get; set; }
+        public int? Type { get; set; }
+        public string? EncryptedTotpSecret { get; set; }
+        public string? TotpSalt { get; set; }
+        public string? TotpIv { get; set; }
+    }
+
+    private void LockIfMfaChanged(string? revision)
+    {
+        if (_vault != null && (revision == null || !string.Equals(revision, _mfaRevision, StringComparison.Ordinal)))
+        {
+            Lock();
+            _logger.LogWarning("Vault locked because its MFA configuration changed or could not be read.");
+        }
+    }
+
+    private void TouchActivity()
+    {
+        if (_vault != null)
+            LockIfMfaChanged(ReadMfaConfiguration().Revision);
+        _lastActivity = DateTime.UtcNow;
+    }
 
     private void CheckAutoLock(object? state)
     {
-        if (IsUnlocked && DateTime.UtcNow - _lastActivity > _autoLockTimeout)
+        lock (_lock)
         {
-            _logger.LogInformation("Auto-locking vault due to inactivity");
-            Lock();
+            if (_masterKey != null && _vault != null && DateTime.UtcNow - _lastActivity > _autoLockTimeout)
+            {
+                _logger.LogInformation("Auto-locking vault due to inactivity");
+                Lock();
+            }
         }
     }
 
@@ -461,37 +639,69 @@ public class VaultService : IVaultService, IDisposable
 
         try
         {
-            var path = GetVaultPath();
-            var existingJson = File.ReadAllText(path);
-            var existingFile = JsonSerializer.Deserialize<EncryptedVaultFileInternal>(existingJson, VaultFileJsonOptions);
-            if (existingFile == null) return;
-
-            var salt = Convert.FromBase64String(existingFile.Salt);
-            var iterations = existingFile.KdfIterations;
-
-            _vault.LastModified = DateTime.UtcNow;
-            var plaintext = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_vault, JsonOptions));
-            var iv = RandomNumberGenerator.GetBytes(IvSize);
-            var ciphertext = EncryptAes(plaintext, iv);
-            var hash = ComputeHmac(ciphertext);
-
-            var encryptedFile = new EncryptedVaultFileInternal
+            lock (VaultFileLock)
             {
-                Version = 1,
-                Salt = Convert.ToBase64String(salt),
-                Iv = Convert.ToBase64String(iv),
-                Data = Convert.ToBase64String(ciphertext),
-                Hash = Convert.ToBase64String(hash),
-                KdfIterations = iterations,
-            };
+                var path = GetVaultPath();
+                var currentBytes = File.ReadAllBytes(path);
+                var currentRevision = SHA256.HashData(currentBytes);
+                if (_loadedRevision == null ||
+                    !CryptographicOperations.FixedTimeEquals(_loadedRevision, currentRevision))
+                {
+                    _logger.LogWarning("Vault write rejected because the encrypted file changed since unlock.");
+                    Lock();
+                    throw new VaultWriteConflictException();
+                }
 
-            var json = JsonSerializer.Serialize(encryptedFile, VaultFileJsonOptions);
-            File.WriteAllText(path, json);
-            _logger.LogInformation("Vault saved successfully");
+                var existingJson = Encoding.UTF8.GetString(currentBytes);
+                var existingFile = JsonSerializer.Deserialize<EncryptedVaultFileInternal>(existingJson, VaultFileJsonOptions);
+                if (existingFile == null)
+                    throw new InvalidDataException("The encrypted vault file could not be read.");
+
+                var salt = Convert.FromBase64String(existingFile.Salt);
+                var iterations = existingFile.KdfIterations;
+
+                _vault.LastModified = DateTime.UtcNow;
+                var plaintext = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_vault, JsonOptions));
+                var iv = RandomNumberGenerator.GetBytes(IvSize);
+                var ciphertext = EncryptAes(plaintext, iv);
+                var hash = ComputeHmac(ciphertext);
+
+                var encryptedFile = new EncryptedVaultFileInternal
+                {
+                    Version = 1,
+                    Salt = Convert.ToBase64String(salt),
+                    Iv = Convert.ToBase64String(iv),
+                    Data = Convert.ToBase64String(ciphertext),
+                    Hash = Convert.ToBase64String(hash),
+                    KdfIterations = iterations,
+                };
+
+                var json = JsonSerializer.Serialize(encryptedFile, VaultFileJsonOptions);
+                var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    File.WriteAllText(temporaryPath, json);
+                    File.Move(temporaryPath, path, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(temporaryPath))
+                        File.Delete(temporaryPath);
+                }
+
+                _loadedRevision = SHA256.HashData(File.ReadAllBytes(path));
+                _logger.LogInformation("Vault saved successfully");
+            }
+        }
+        catch (VaultWriteConflictException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to save vault");
+            Lock();
+            _logger.LogError(ex, "Failed to save vault; this identity's in-memory vault was locked.");
+            throw;
         }
     }
 

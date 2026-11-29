@@ -4,6 +4,8 @@ public class VaultStatusDto
 {
     public bool VaultExists { get; set; }
     public bool IsUnlocked { get; set; }
+    public bool MfaRequired { get; set; }
+    public bool MfaSupportedRemotely { get; set; } = true;
     public int ItemCount { get; set; }
     public int FolderCount { get; set; }
     public int AuthenticatorCount { get; set; }
@@ -81,6 +83,7 @@ public class AuthenticatorEntryDto
 public class VaultUnlockRequest
 {
     public string MasterPassword { get; set; } = string.Empty;
+    public string? MfaCode { get; set; }
 }
 
 public class AddVaultItemRequest

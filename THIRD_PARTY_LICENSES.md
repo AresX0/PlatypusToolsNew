@@ -47,6 +47,12 @@ SOFTWARE.
 
 **License:** LGPL 2.1+ / GPL 2+ (depending on build configuration)
 
+Gyan static Windows builds are GPLv3. Redistributors must provide the
+corresponding source for the exact build, including its linked libraries and
+build materials; the GPLv3 license text accompanies the bundled executables.
+
+**FFmpeg notice for LGPL builds:**
+
 ```
 FFmpeg is free software; you can redistribute it and/or
 modify it under the terms of the GNU Lesser General Public
@@ -102,7 +108,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
 **Repository:** https://github.com/SixLabors/ImageSharp
 
-**License:** Apache License 2.0
+**License:** [Six Labors Split License](https://github.com/SixLabors/ImageSharp/blob/v3.2.0/LICENSE).
+The applicable license depends on the usage and eligibility described in its
+terms. ImageSharp 3.2.0 also requires an appropriate Six Labors license key at
+build time for direct dependencies; see [Six Labors licensing](https://sixlabors.com/pricing/).
 
 **Usage in PlatypusTools:**
 - Image processing and resizing
