@@ -47,7 +47,6 @@ $VersionFiles = @(
     @{ Path = "PlatypusTools.UI\PlatypusTools.UI.csproj"; Pattern = '<Version>(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?</Version>'; Template = '<Version>{0}</Version>' },
     @{ Path = "PlatypusTools.Core\PlatypusTools.Core.csproj"; Pattern = '<Version>(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?</Version>'; Template = '<Version>{0}</Version>' },
     @{ Path = "PlatypusTools.Installer\Product.wxs"; Pattern = 'Version="(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?"'; Template = 'Version="{0}"' },
-    @{ Path = "PlatypusTools.Installer\Files.wxs"; Pattern = 'Value="(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?"'; Template = 'Value="{0}"' },
     @{ Path = "PlatypusTools.UI\Views\SettingsWindow.xaml"; Pattern = 'Text="Version: (\d+)\.(\d+)\.(\d+)(?:\.(\d+))?"'; Template = 'Text="Version: {0}"' },
     @{ Path = "PlatypusTools.UI\Views\AboutWindow.xaml"; Pattern = 'Text="(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?"'; Template = 'Text="{0}"' }
 )

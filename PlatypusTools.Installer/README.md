@@ -28,7 +28,7 @@ This script:
 1. Cleans ALL build directories
 2. Publishes fresh files to the MSI source location
 3. Regenerates `PublishFiles.wxs`
-4. Builds the MSI
+4. Builds the MSI; `-NoVersionBump` keeps both installer editions on the existing version
 
 ---
 

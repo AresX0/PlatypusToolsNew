@@ -164,6 +164,26 @@ if (-not $Version -and -not $NoVersionBump) {
     Write-Host "Using existing version (NoVersionBump): $Version" -ForegroundColor Gray
 }
 
+# Keep installer metadata aligned when rebuilding an existing version.
+if ($Version -eq $currentVersion) {
+    $wxsContent = Get-Content $productWxsPath -Raw
+    $updatedWxsContent = $wxsContent -replace 'Version="[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?"', "Version=`"$Version`""
+    if ($updatedWxsContent -cne $wxsContent) {
+        Set-Content -Path $productWxsPath -Value $updatedWxsContent -NoNewline
+        Write-Success "Updated Product.wxs version to $Version"
+    }
+
+    if (Test-Path $mediaProductWxsPath) {
+        $mediaWxs = Get-Content $mediaProductWxsPath -Raw
+        $updatedMediaWxs = $mediaWxs -replace 'Version="[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?"', "Version=`"$Version`""
+        $updatedMediaWxs = $updatedMediaWxs -replace 'Value="[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)? *" />', "Value=`"$Version`" />"
+        if ($updatedMediaWxs -cne $mediaWxs) {
+            Set-Content -Path $mediaProductWxsPath -Value $updatedMediaWxs -NoNewline
+            Write-Success "Updated MediaProduct.wxs version to $Version"
+        }
+    }
+}
+
 Write-Host "`nBuild Configuration:" -ForegroundColor White
 Write-Host "  Version: $Version" -ForegroundColor Gray
 Write-Host "  Archive: $Archive" -ForegroundColor Gray
