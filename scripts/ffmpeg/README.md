@@ -67,7 +67,9 @@ commits
 [`0438966d`](https://github.com/FFmpeg/FFmpeg/commit/0438966d84deb34394df1929a53ab79fee5cc8d4)
 and [`ca1d2536`](https://github.com/FFmpeg/FFmpeg/commit/ca1d253621d4643b7b9ba13ded6dfc68c329fda5),
 appends their codec IDs without changing existing FFmpeg 9 IDs, handles Sonic
-allocation failure, and keeps v410 decoding active for short frames.
+allocation failure, and keeps v410 decoding active for short frames. The
+corresponding descriptors must remain sorted by ID: FFmpeg uses binary search
+to find them, and an out-of-order descriptor can crash unrelated encoders.
 The maintained raw-video pixel-format support remains available too. These
 legacy codecs no longer receive upstream maintenance; review their security
 and compatibility before updating or redistributing them. Preserve both
@@ -199,9 +201,17 @@ if ($requiredEncoders.Count -eq 0) { throw 'No export encoders were found.' }
 ```
 
 Capability listings are not a substitute for execution. Run the software codec
-smoke tests against the newly built executables:
+smoke tests against the newly built executables. First run FFmpeg's own
+descriptor-order regression test in the suite's UCRT64 environment:
 
 ```powershell
+$env:MSYSTEM = 'UCRT64'
+$env:CHERE_INVOKING = 'yes'
+$env:PATH = "$(Join-Path $BuildRoot 'msys64\ucrt64\bin');$(Join-Path $BuildRoot 'msys64\usr\bin');$env:PATH"
+$bash = Join-Path $BuildRoot 'msys64\usr\bin\bash.exe'
+& $bash -lc 'cd /build/ffmpeg-git/build-static-64bit && make -j3 fate-codec_desc'
+if ($LASTEXITCODE -ne 0) { throw 'FFmpeg codec descriptor validation failed.' }
+
 .\scripts\ffmpeg\Test-ReleaseBuild.ps1 `
     -BinDirectory (Join-Path $BuildRoot 'local64\bin-video')
 ```
@@ -364,7 +374,9 @@ excluded or sanitized, first make an audited copy and verify it still contains
 all corresponding source and build materials; do not change the original
 inputs. Generated diagnostic logs may contain local profile paths. Record any
 redactions or exclusions in `source-audit-notes.txt`; do not redact source,
-build recipes, or generated configuration needed for a rebuild.
+build recipes, or configuration settings needed for a rebuild. Replace
+machine-local paths in generated configuration with documented placeholders
+without changing its compiler options.
 The command excludes nested Git internals: the source snapshot, public origins,
 revisions, submodules, and tracked-change patches are retained separately.
 It also omits HarfBuzz's optional performance text corpus, which is not used
@@ -388,16 +400,34 @@ if ($reparsePoints.Count -gt 0) {
     throw 'Audit build-tree links before archiving so they cannot include private or unrelated files.'
 }
 $harfbuzzOptions = Join-Path $ArchiveBuildRoot 'build\harfbuzz-git\build-64bit\meson-info\intro-buildoptions.json'
-if (-not (Test-Path -LiteralPath $harfbuzzOptions -PathType Leaf)) {
-    throw 'The HarfBuzz build options are unavailable.'
+if (Test-Path -LiteralPath $harfbuzzOptions -PathType Leaf) {
+    $benchmark = @(Get-Content -Raw -LiteralPath $harfbuzzOptions | ConvertFrom-Json |
+        Where-Object { $_.name -eq 'benchmark' })
+    if ($benchmark.Count -ne 1 -or $benchmark[0].value -ne 'disabled') {
+        throw 'Review HarfBuzz benchmark source requirements before excluding its performance corpus.'
+    }
+} else {
+    # The suite may remove Meson metadata after building; its setup log records the option.
+    $harfbuzzLog = Join-Path $BuildRoot 'build\harfbuzz-git\build-64bit\ab-suite.meson.log'
+    if (-not (Test-Path -LiteralPath $harfbuzzLog -PathType Leaf)) {
+        throw 'The HarfBuzz build options and setup log are unavailable.'
+    }
+    $lines = @(Get-Content -LiteralPath $harfbuzzLog)
+    $setup = @($lines | Where-Object { $_ -match '^meson setup\b' })
+    $summary = @($lines | Where-Object { $_ -match '^\s*benchmark\s*:\s*disabled\s*$' })
+    if ($setup.Count -ne 1 -or $setup[0] -notmatch '(?:^|\s)-Dbenchmark=disabled(?:\s|$)' -or
+        $summary.Count -ne 1) {
+        throw 'Review HarfBuzz benchmark source requirements before excluding its performance corpus.'
+    }
 }
-$benchmark = @(Get-Content -Raw -LiteralPath $harfbuzzOptions | ConvertFrom-Json |
-    Where-Object { $_.name -eq 'benchmark' })
-if ($benchmark.Count -ne 1 -or $benchmark[0].value -ne 'disabled') {
-    throw 'Review HarfBuzz benchmark source requirements before excluding its performance corpus.'
+$isShallow = & git -C $BuildRoot rev-parse --is-shallow-repository
+if ($LASTEXITCODE -ne 0 -or $isShallow -ne 'false') {
+    throw 'The suite checkout must have complete history before bundling; unshallow it first.'
 }
 git -C $BuildRoot bundle create (Join-Path $SourceDir 'build-suite.bundle') --all
 if ($LASTEXITCODE -ne 0) { throw 'Unable to bundle the build suite.' }
+git -C $BuildRoot bundle verify (Join-Path $SourceDir 'build-suite.bundle')
+if ($LASTEXITCODE -ne 0) { throw 'Build suite bundle verification failed.' }
 
 Push-Location $ArchiveBuildRoot
 try {
@@ -440,7 +470,9 @@ $binaryHashLines = foreach ($name in 'ffmpeg.exe', 'ffprobe.exe', 'ffplay.exe') 
 ```
 
 Upload every numbered volume and `release-SHA256SUMS.txt`. Extract each set by
-opening its `.001` file with all other volumes in the same directory.
+opening its `.001` file with all other volumes in the same directory. Verify
+the suite bundle independently by cloning it into a fresh directory, checking
+that its `HEAD` is the recorded suite revision, and running `git fsck --full`.
 
 After compatibility and source completeness are verified, copy the three
 executables to `Tools\ffmpeg` along with the GPLv3 license text as

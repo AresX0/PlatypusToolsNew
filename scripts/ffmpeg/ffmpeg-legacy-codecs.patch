@@ -66,28 +66,12 @@ index 47eded261f..cee0a19fc0 100644
  extern const FFCodec ff_truehd_encoder;
  extern const FFCodec ff_truehd_decoder;
 diff --git a/libavcodec/codec_desc.c b/libavcodec/codec_desc.c
-index 81c095bea7..7a16d002b9 100644
+index 81c095bea7..5dac9a6b15 100644
 --- a/libavcodec/codec_desc.c
 +++ b/libavcodec/codec_desc.c
-@@ -1146,6 +1146,15 @@ static const AVCodecDescriptor codec_descriptors[] = {
-         .long_name = NULL_IF_CONFIG_SMALL("Dxtory"),
-         .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSLESS,
-     },
-+#if FF_API_V408_CODECID
-+    {
-+        .id        = AV_CODEC_ID_V410,
-+        .type      = AVMEDIA_TYPE_VIDEO,
-+        .name      = "v410",
-+        .long_name = NULL_IF_CONFIG_SMALL("Uncompressed 4:4:4 10-bit"),
-+        .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSLESS,
-+    },
-+#endif
-     {
-         .id        = AV_CODEC_ID_XWD,
-         .type      = AVMEDIA_TYPE_VIDEO,
-@@ -1470,6 +1479,22 @@ static const AVCodecDescriptor codec_descriptors[] = {
-         .long_name = NULL_IF_CONFIG_SMALL("Pinnacle TARGA CineWave YUV16"),
-         .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSLESS,
+@@ -1992,6 +1992,29 @@ static const AVCodecDescriptor codec_descriptors[] = {
+         .props     = AV_CODEC_PROP_LOSSY | AV_CODEC_PROP_LOSSLESS,
+         .mime_types= MT("image/webp"),
      },
 +#if FF_API_V408_CODECID
 +    {
@@ -104,10 +88,17 @@ index 81c095bea7..7a16d002b9 100644
 +        .long_name = NULL_IF_CONFIG_SMALL("Uncompressed packed QT 4:4:4:4"),
 +        .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSLESS,
 +    },
++    {
++        .id        = AV_CODEC_ID_V410,
++        .type      = AVMEDIA_TYPE_VIDEO,
++        .name      = "v410",
++        .long_name = NULL_IF_CONFIG_SMALL("Uncompressed 4:4:4 10-bit"),
++        .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSLESS,
++    },
 +#endif
+ 
+     /* various PCM "codecs" */
      {
-         .id        = AV_CODEC_ID_YUV4,
-         .type      = AVMEDIA_TYPE_VIDEO,
 diff --git a/libavcodec/codec_id.h b/libavcodec/codec_id.h
 index 668a068efe..33d07b1fc7 100644
 --- a/libavcodec/codec_id.h

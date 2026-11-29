@@ -160,8 +160,9 @@ try {
             '-t', '0.2', '-threads', '2'
         ) + $case.Args + @($output)
         & $ffmpeg @arguments
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
-            throw "Encoding failed: $($case.Name)"
+        $encodingExitCode = $LASTEXITCODE
+        if ($encodingExitCode -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
+            throw "Encoding failed: $($case.Name) (exit code $encodingExitCode)"
         }
 
         $json = & $ffprobe -v error -show_entries stream=codec_type,codec_name,pix_fmt -of json $output
