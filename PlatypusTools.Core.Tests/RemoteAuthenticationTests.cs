@@ -4,6 +4,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -250,18 +251,7 @@ public class RemoteAuthenticationTests
         var credentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256);
 
         string Token(string tokenIssuer, string? scope, string tokenTenant = tenant)
-        {
-            var claims = new List<Claim>
-            {
-                new("tid", tokenTenant),
-                new("oid", "user"),
-                new("preferred_username", "user@example.test")
-            };
-            if (scope != null) claims.Add(new Claim("scp", scope));
-            var jwt = new JwtSecurityToken(tokenIssuer, clientId, claims,
-                DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5), credentials);
-            return new JwtSecurityTokenHandler().WriteToken(jwt);
-        }
+            => CreateEntraToken(tokenIssuer, clientId, tokenTenant, scope, credentials);
 
         Assert.IsFalse((await validator.ValidateTokenAsync(Token(issuer, null))).IsAuthenticated);
         Assert.IsFalse((await validator.ValidateTokenAsync(Token(issuer, "unrelated"))).IsAuthenticated);
@@ -365,6 +355,58 @@ public class RemoteAuthenticationTests
     }
 
     [TestMethod]
+    public async Task EntraTokenExchangeCreatesAndRevokesAuthenticatedSession()
+    {
+        const string tenant = "11111111-2222-3333-4444-555555555555";
+        const string clientId = "test-client";
+        var issuer = $"https://login.microsoftonline.com/{tenant}/v2.0";
+        using var key = RSA.Create(2048);
+        var signingKey = new RsaSecurityKey(key) { KeyId = "test-key" };
+        var webKey = JsonWebKeyConverter.ConvertFromRSASecurityKey(signingKey);
+        webKey.AdditionalData["issuer"] = "https://login.microsoftonline.com/{tenantid}/v2.0";
+        var config = new OpenIdConnectConfiguration
+        {
+            Issuer = "https://login.microsoftonline.com/{tenantid}/v2.0",
+            JsonWebKeySet = new JsonWebKeySet()
+        };
+        config.JsonWebKeySet.Keys.Add(webKey);
+        config.SigningKeys.Add(webKey);
+        var manager = new ConfigurationManager<OpenIdConnectConfiguration>(
+            "https://example.test/metadata", new StaticOidcRetriever(config));
+        var validator = new EntraIdTokenValidator(true, clientId, "common", clientId, manager);
+        var credentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256);
+        await using var fixture = await TestRemoteServer.StartAsync(
+            new EntraConfig { EntraIdAuthEnabled = true, ClientId = clientId, TenantId = "common" }, validator);
+        var origin = fixture.Client.BaseAddress!.GetLeftPart(UriPartial.Authority);
+
+        async Task<HttpResponseMessage> ExchangeAsync(string? scope, string requestOrigin)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/entra-session");
+            request.Headers.Add("Origin", requestOrigin);
+            request.Headers.Authorization = new AuthenticationHeaderValue(
+                "Bearer", CreateEntraToken(issuer, clientId, tenant, scope, credentials));
+            return await fixture.Client.SendAsync(request);
+        }
+
+        using (var blocked = await ExchangeAsync("access_as_user", "https://attacker.example"))
+            Assert.AreEqual(HttpStatusCode.Forbidden, blocked.StatusCode);
+        using (var unscoped = await ExchangeAsync(null, origin))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, unscoped.StatusCode);
+        using (var exchange = await ExchangeAsync("access_as_user", origin))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, exchange.StatusCode);
+            var cookie = exchange.Headers.GetValues("Set-Cookie").Single();
+            StringAssert.Contains(cookie, RemoteSessionManager.CookieName + "=");
+            StringAssert.Contains(cookie, "secure");
+            StringAssert.Contains(cookie, "httponly");
+            StringAssert.Contains(cookie, "samesite=strict");
+        }
+        Assert.AreEqual(HttpStatusCode.OK, (await fixture.Client.GetAsync("/api/playback/now-playing")).StatusCode);
+        await fixture.Server.RevokeRemoteSessionsAsync();
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await fixture.Client.GetAsync("/api/playback/now-playing")).StatusCode);
+    }
+
+    [TestMethod]
     public async Task RevokingPairingTerminatesAnOpenRemoteDesktopConnection()
     {
         await using var fixture = await TestRemoteServer.StartAsync(new EntraConfig());
@@ -423,6 +465,21 @@ public class RemoteAuthenticationTests
         return request;
     }
 
+    private static string CreateEntraToken(
+        string issuer, string audience, string tenant, string? scope, SigningCredentials credentials)
+    {
+        var claims = new List<Claim>
+        {
+            new("tid", tenant),
+            new("oid", "user"),
+            new("preferred_username", "user@example.test")
+        };
+        if (scope != null) claims.Add(new Claim("scp", scope));
+        var jwt = new JwtSecurityToken(issuer, audience, claims,
+            DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5), credentials);
+        return new JwtSecurityTokenHandler().WriteToken(jwt);
+    }
+
     private sealed class TestRemoteServer : IAsyncDisposable
     {
         private readonly RSA _key = RSA.Create(2048);
@@ -432,7 +489,7 @@ public class RemoteAuthenticationTests
         internal TestAudioBridge Audio { get; } = new();
         internal TaskCompletionSource SocketRevoked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        private TestRemoteServer(EntraConfig config)
+        private TestRemoteServer(EntraConfig config, EntraIdTokenValidator? validator)
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
@@ -449,7 +506,7 @@ public class RemoteAuthenticationTests
             request.CertificateExtensions.Add(names.Build());
             using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
             _certificate = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), null);
-            Server = new PlatypusRemoteServer(port, config, _certificate, Audio, HandleTestSocketAsync);
+            Server = new PlatypusRemoteServer(port, config, _certificate, Audio, HandleTestSocketAsync, validator);
             Client = new HttpClient(new HttpClientHandler
             {
                 AllowAutoRedirect = false,
@@ -487,9 +544,9 @@ public class RemoteAuthenticationTests
             }
         }
 
-        internal static async Task<TestRemoteServer> StartAsync(EntraConfig config)
+        internal static async Task<TestRemoteServer> StartAsync(EntraConfig config, EntraIdTokenValidator? validator = null)
         {
-            var fixture = new TestRemoteServer(config);
+            var fixture = new TestRemoteServer(config, validator);
             try
             {
                 await fixture.Server.StartAsync();

@@ -49,6 +49,7 @@ public class PlatypusRemoteServer : IDisposable
     private readonly X509Certificate2? _certificateOverride;
     private readonly IAudioServiceBridge? _audioBridgeOverride;
     private readonly Func<WebSocket, CancellationToken, Task>? _webSocketHandlerOverride;
+    private readonly EntraIdTokenValidator? _entraValidatorOverride;
     private readonly IPAddress _listenAddress = IPAddress.Any;
     private string? _vaultOwner;
     private bool _cloudflareConfigured;
@@ -152,13 +153,15 @@ public class PlatypusRemoteServer : IDisposable
 
     internal PlatypusRemoteServer(int port, EntraConfig configuration,
         X509Certificate2 certificate, IAudioServiceBridge audioBridge,
-        Func<WebSocket, CancellationToken, Task>? webSocketHandler = null)
+        Func<WebSocket, CancellationToken, Task>? webSocketHandler = null,
+        EntraIdTokenValidator? entraValidator = null)
     {
         _port = port;
         _configurationOverride = configuration;
         _certificateOverride = certificate;
         _audioBridgeOverride = audioBridge;
         _webSocketHandlerOverride = webSocketHandler;
+        _entraValidatorOverride = entraValidator;
         _listenAddress = IPAddress.Loopback;
     }
 
@@ -443,7 +446,7 @@ public class PlatypusRemoteServer : IDisposable
                         ));
 
                         // Register Entra ID token validator (opt-in, disabled by default)
-                        services.AddSingleton(new EntraIdTokenValidator(
+                        services.AddSingleton(_entraValidatorOverride ?? new EntraIdTokenValidator(
                             entraConfig.EntraIdAuthEnabled,
                             entraConfig.ClientId,
                             entraConfig.TenantId,
