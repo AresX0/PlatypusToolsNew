@@ -59,6 +59,11 @@ A comprehensive Windows system utility combining file management, media conversi
     **Revoke Sessions** ends pairing and Entra sessions. Verify self-signed
     certificate fingerprints through a separate trusted channel.
 
+    Cloudflare tunnels verify the local HTTPS server certificate. After
+    upgrading, restart the tunnel from PlatypusTools to regenerate its
+    configuration. If the server certificate is renewed, restart the tunnel
+    so it reloads the updated public certificate.
+
     Encrypted clipboard sync requires HTTPS with a Windows-trusted certificate,
     or a SHA-256 certificate fingerprint verified through a separate trusted
     channel for a self-signed peer. Plugin registry downloads require an HTTPS

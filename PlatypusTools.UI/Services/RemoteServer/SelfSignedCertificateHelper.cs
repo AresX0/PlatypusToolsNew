@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using PlatypusTools.Core.Services;
 
 namespace PlatypusTools.UI.Services.RemoteServer;
 
@@ -17,6 +18,8 @@ public static class SelfSignedCertificateHelper
         "PlatypusTools");
 
     private static readonly string CertPath = Path.Combine(CertDirectory, "server-cert.pfx");
+    private static readonly string OriginCertificatePath = Path.Combine(CertDirectory, "server-cert.pem");
+    private static readonly object CertLock = new();
 
     // Certificate is valid for 2 years
     private const int CertValidityDays = 730;
@@ -30,32 +33,87 @@ public static class SelfSignedCertificateHelper
     /// </summary>
     public static X509Certificate2 GetOrCreateCertificate()
     {
-        Directory.CreateDirectory(CertDirectory);
-
-        // Try to load existing certificate
-        if (File.Exists(CertPath))
+        lock (CertLock)
         {
+            Directory.CreateDirectory(CertDirectory);
+
+            // Try to load existing certificate
+            if (File.Exists(CertPath))
+            {
+                try
+                {
+                    // X509CertificateLoader replaces obsolete X509Certificate2 ctor (SYSLIB0057).
+                    var existing = X509CertificateLoader.LoadPkcs12FromFile(
+                        CertPath, (string?)null, X509KeyStorageFlags.Exportable);
+                    if (existing.NotAfter > DateTime.UtcNow.AddDays(CertRenewThresholdDays))
+                    {
+                        SynchronizeOriginCertificate(existing);
+                        return existing;
+                    }
+                    existing.Dispose();
+                }
+                catch (CryptographicException ex)
+                {
+                    SimpleLogger.Warn($"Cached remote-server certificate is unreadable: {ex.Message}");
+                }
+            }
+
+            var cert = CreateSelfSignedCertificate();
             try
             {
-                // X509CertificateLoader replaces obsolete X509Certificate2 ctor (SYSLIB0057).
-                var existing = X509CertificateLoader.LoadPkcs12FromFile(
-                    CertPath, (string?)null, X509KeyStorageFlags.Exportable);
-                if (existing.NotAfter > DateTime.UtcNow.AddDays(CertRenewThresholdDays))
-                {
-                    return existing;
-                }
-                existing.Dispose();
+                SaveCertificate(cert);
+                SynchronizeOriginCertificate(cert);
+                return cert;
             }
             catch
             {
-                // Corrupted or unreadable — regenerate
+                cert.Dispose();
+                throw;
             }
         }
+    }
 
-        // Generate new self-signed certificate
-        var cert = CreateSelfSignedCertificate();
-        SaveCertificate(cert);
-        return cert;
+    /// <summary>
+    /// Exports only the public certificate used to verify the tunnel's local HTTPS origin.
+    /// </summary>
+    public static string EnsureOriginCertificate()
+    {
+        lock (CertLock)
+        {
+            using var cert = GetOrCreateCertificate();
+            WriteOriginCertificate(cert, OriginCertificatePath);
+            return OriginCertificatePath;
+        }
+    }
+
+    internal static void WriteOriginCertificate(X509Certificate2 cert, string path)
+    {
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, cert.ExportCertificatePem());
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
+    private static void SynchronizeOriginCertificate(X509Certificate2 cert)
+    {
+        if (!File.Exists(OriginCertificatePath))
+            return;
+
+        try
+        {
+            WriteOriginCertificate(cert, OriginCertificatePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            SimpleLogger.Warn($"Could not update the tunnel origin certificate: {ex.Message}");
+        }
     }
 
     private static X509Certificate2 CreateSelfSignedCertificate()
@@ -101,15 +159,8 @@ public static class SelfSignedCertificateHelper
 
     private static void SaveCertificate(X509Certificate2 cert)
     {
-        try
-        {
-            var pfxBytes = cert.Export(X509ContentType.Pfx);
-            File.WriteAllBytes(CertPath, pfxBytes);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Failed to save certificate: {ex.Message}");
-        }
+        var pfxBytes = cert.Export(X509ContentType.Pfx);
+        File.WriteAllBytes(CertPath, pfxBytes);
     }
 
     /// <summary>
@@ -117,11 +168,17 @@ public static class SelfSignedCertificateHelper
     /// </summary>
     public static void DeleteCertificate()
     {
-        try
+        lock (CertLock)
         {
-            if (File.Exists(CertPath))
-                File.Delete(CertPath);
+            try
+            {
+                if (File.Exists(CertPath))
+                    File.Delete(CertPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                SimpleLogger.Warn($"Could not delete the cached remote-server certificate: {ex.Message}");
+            }
         }
-        catch { }
     }
 }

@@ -3,9 +3,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using PlatypusTools.Core.Services;
+using PlatypusTools.UI.Services.RemoteServer;
 
 namespace PlatypusTools.UI.Services;
 
@@ -106,6 +109,46 @@ public class CloudflareTunnelService : IDisposable
 
     private CloudflareTunnelService() { }
 
+    internal static ProcessStartInfo CreateUrlTunnelStartInfo(
+        string executable, int port, string originCertificate, string? hostname = null)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("tunnel");
+        startInfo.ArgumentList.Add("--url");
+        startInfo.ArgumentList.Add($"https://localhost:{port}");
+        startInfo.ArgumentList.Add("--origin-ca-pool");
+        startInfo.ArgumentList.Add(originCertificate);
+        if (!string.IsNullOrWhiteSpace(hostname))
+        {
+            startInfo.ArgumentList.Add("--hostname");
+            startInfo.ArgumentList.Add(hostname);
+        }
+        return startInfo;
+    }
+
+    internal static string CreateNamedTunnelConfig(
+        string tunnelIdentifier, string credentialsFile, string hostname, int port, string originCertificate)
+    {
+        return $@"tunnel: {JsonSerializer.Serialize(tunnelIdentifier)}
+credentials-file: {JsonSerializer.Serialize(credentialsFile.Replace("\\", "/"))}
+
+ingress:
+  - hostname: {JsonSerializer.Serialize(hostname)}
+    service: https://localhost:{port}
+    originRequest:
+      caPool: {JsonSerializer.Serialize(originCertificate.Replace("\\", "/"))}
+      originServerName: localhost
+  - service: http_status:404
+";
+    }
+
     /// <summary>
     /// Downloads and installs cloudflared if not present.
     /// </summary>
@@ -190,20 +233,11 @@ public class CloudflareTunnelService : IDisposable
             _useNamedTunnel = false;
             _consecutiveFailures = 0;
             
-            _cts = new CancellationTokenSource();
-
             var resolvedPath = ResolveCloudflaredPath();
             Log($"Using cloudflared at: {resolvedPath}");
-            
-            var psi = new ProcessStartInfo
-            {
-                FileName = resolvedPath,
-                Arguments = $"tunnel --url https://localhost:{localPort} --no-tls-verify",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
+            var originCertificate = SelfSignedCertificateHelper.EnsureOriginCertificate();
+            var psi = CreateUrlTunnelStartInfo(resolvedPath, localPort, originCertificate);
+            _cts = new CancellationTokenSource();
 
             _tunnelProcess = new Process { StartInfo = psi };
             _tunnelProcess.OutputDataReceived += OnOutputReceived;
@@ -267,28 +301,30 @@ public class CloudflareTunnelService : IDisposable
             _useNamedTunnel = true;
             _consecutiveFailures = 0;
             
-            _cts = new CancellationTokenSource();
-
-            // Generate config.yml for the tunnel
-            EnsureConfigYml(tunnelName, hostname, localPort);
-
-            var configFile = Path.Combine(UserConfigPath, "config.yml");
-            var args = !string.IsNullOrWhiteSpace(tunnelName)
-                ? $"tunnel --config \"{configFile}\" run"
-                : $"tunnel --url https://localhost:{localPort} --no-tls-verify --hostname {hostname}";
-
             var resolvedPath = ResolveCloudflaredPath();
             Log($"Using cloudflared at: {resolvedPath}");
-            
-            var psi = new ProcessStartInfo
+            ProcessStartInfo psi;
+            if (!string.IsNullOrWhiteSpace(tunnelName))
             {
-                FileName = resolvedPath,
-                Arguments = args,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
+                if (!EnsureConfigYml(tunnelName, hostname, localPort))
+                    return false;
+                var configFile = Path.Combine(UserConfigPath, "config.yml");
+                psi = new ProcessStartInfo
+                {
+                    FileName = resolvedPath,
+                    Arguments = $"tunnel --config \"{configFile}\" run",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+            }
+            else
+            {
+                var originCertificate = SelfSignedCertificateHelper.EnsureOriginCertificate();
+                psi = CreateUrlTunnelStartInfo(resolvedPath, localPort, originCertificate, hostname);
+            }
+            _cts = new CancellationTokenSource();
 
             _tunnelProcess = new Process { StartInfo = psi };
             _tunnelProcess.OutputDataReceived += OnOutputReceived;
@@ -327,9 +363,13 @@ public class CloudflareTunnelService : IDisposable
     /// <summary>
     /// Generates or updates ~/.cloudflared/config.yml with the tunnel settings.
     /// </summary>
-    private void EnsureConfigYml(string tunnelName, string hostname, int localPort)
+    private bool EnsureConfigYml(string tunnelName, string hostname, int localPort)
     {
-        if (string.IsNullOrWhiteSpace(tunnelName)) return;
+        if (string.IsNullOrWhiteSpace(tunnelName))
+        {
+            Log("A tunnel name is required to generate the tunnel configuration.");
+            return false;
+        }
 
         try
         {
@@ -375,23 +415,17 @@ public class CloudflareTunnelService : IDisposable
                 }
             }
 
-            var yaml = $@"tunnel: {tunnelIdentifier}
-credentials-file: {credentialsFile.Replace("\\", "/")}
-
-ingress:
-  - hostname: {hostname}
-    service: https://localhost:{localPort}
-    originRequest:
-      noTLSVerify: true
-  - service: http_status:404
-";
-
+            var originCertificate = SelfSignedCertificateHelper.EnsureOriginCertificate();
+            var yaml = CreateNamedTunnelConfig(tunnelIdentifier, credentialsFile, hostname, localPort, originCertificate);
             File.WriteAllText(configFile, yaml);
             Log($"Generated config.yml: tunnel={tunnelName}, hostname={hostname}, port={localPort}");
+            return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
         {
-            Log($"Warning: Could not write config.yml: {ex.Message}");
+            Diagnostics.LastError = $"Could not generate the tunnel configuration: {ex.Message}";
+            Log(Diagnostics.LastError);
+            return false;
         }
     }
 
@@ -1204,7 +1238,8 @@ ingress:
             return false;
         }
         
-        EnsureConfigYml(tunnelName, hostname, port);
+        if (!EnsureConfigYml(tunnelName, hostname, port))
+            return false;
         
         var configFile = Path.Combine(UserConfigPath, "config.yml");
         if (!File.Exists(configFile))
@@ -1334,7 +1369,8 @@ ingress:
             return false;
         }
         
-        EnsureConfigYml(tunnelName, hostname, port);
+        if (!EnsureConfigYml(tunnelName, hostname, port))
+            return false;
         
         var configFile = Path.Combine(UserConfigPath, "config.yml");
         if (!File.Exists(configFile))
