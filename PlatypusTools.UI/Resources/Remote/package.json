@@ -1,0 +1,7 @@
+{
+  "name": "platypus-remote-auth",
+  "private": true,
+  "dependencies": {
+    "@azure/msal-browser": "5.30.0"
+  }
+}

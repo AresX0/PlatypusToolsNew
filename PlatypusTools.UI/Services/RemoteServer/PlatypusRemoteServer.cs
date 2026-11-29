@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -43,7 +44,15 @@ public class PlatypusRemoteServer : IDisposable
     private bool _isRunning;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _vaultRequestLock = new(1, 1);
+    private readonly RemoteSessionManager _sessions = new();
+    private readonly EntraConfig? _configurationOverride;
+    private readonly X509Certificate2? _certificateOverride;
+    private readonly IAudioServiceBridge? _audioBridgeOverride;
+    private readonly Func<WebSocket, CancellationToken, Task>? _webSocketHandlerOverride;
+    private readonly IPAddress _listenAddress = IPAddress.Any;
     private string? _vaultOwner;
+    private bool _cloudflareConfigured;
+    private bool _entraConfigured;
 
     /// <summary>
     /// IP allowlist for remote connections. When empty, all IPs are allowed.
@@ -61,6 +70,7 @@ public class PlatypusRemoteServer : IDisposable
     public bool IsRunning => _isRunning;
     public int Port => _port;
     public string ServerUrl => $"https://localhost:{_port}";
+    public bool DirectPairingAvailable => _isRunning && !_cloudflareConfigured && !_entraConfigured;
 
     internal static bool IsPublicStaticAsset(string path)
     {
@@ -76,6 +86,8 @@ public class PlatypusRemoteServer : IDisposable
     internal static string? GetVaultIdentity(HttpContext context)
     {
         var provider = context.Items["AuthProvider"] as string;
+        if (provider == "pairing")
+            return context.Items["PairingIdentity"] as string;
         if (context.Items["CfClaims"] is not IDictionary<string, string?> claims)
             return null;
 
@@ -96,10 +108,13 @@ public class PlatypusRemoteServer : IDisposable
     }
 
     internal static bool IsAllowedWebSocketOrigin(HttpContext context)
+        => IsAllowedBrowserOrigin(context, allowMissingOrigin: true);
+
+    internal static bool IsAllowedBrowserOrigin(HttpContext context, bool allowMissingOrigin)
     {
         var origins = context.Request.Headers.Origin;
         if (origins.Count == 0)
-            return true;
+            return allowMissingOrigin;
         if (origins.Count != 1 || !Uri.TryCreate(origins[0], UriKind.Absolute, out var origin))
             return false;
 
@@ -133,6 +148,18 @@ public class PlatypusRemoteServer : IDisposable
     {
         _port = port;
         LoadIpAllowlist();
+    }
+
+    internal PlatypusRemoteServer(int port, EntraConfig configuration,
+        X509Certificate2 certificate, IAudioServiceBridge audioBridge,
+        Func<WebSocket, CancellationToken, Task>? webSocketHandler = null)
+    {
+        _port = port;
+        _configurationOverride = configuration;
+        _certificateOverride = certificate;
+        _audioBridgeOverride = audioBridge;
+        _webSocketHandlerOverride = webSocketHandler;
+        _listenAddress = IPAddress.Loopback;
     }
 
     /// <summary>
@@ -306,6 +333,15 @@ public class PlatypusRemoteServer : IDisposable
         try
         {
             Log($"Starting Platypus Remote Server on port {_port}...");
+            var entraConfig = _configurationOverride ?? EntraConfigService.Instance.Load();
+            _cloudflareConfigured = entraConfig.CloudflareZeroTrustEnabled;
+            _entraConfigured = entraConfig.EntraIdAuthEnabled;
+            if (_cloudflareConfigured && (string.IsNullOrWhiteSpace(entraConfig.CloudflareTeamDomain)
+                || string.IsNullOrWhiteSpace(entraConfig.CloudflareAudience)))
+                throw new InvalidOperationException("Cloudflare authentication is enabled but its team domain or audience is missing.");
+            if (_entraConfigured && (string.IsNullOrWhiteSpace(entraConfig.ClientId)
+                || entraConfig.ClientId == EntraConfigService.GenericClientId))
+                throw new InvalidOperationException("Entra ID authentication is enabled but its client ID is missing.");
 
             _host = Host.CreateDefaultBuilder()
                 .ConfigureWebHostDefaults(webBuilder =>
@@ -317,8 +353,8 @@ public class PlatypusRemoteServer : IDisposable
                         // SignalR/WebSocket channels which bypass this limit.
                         options.Limits.MaxRequestBodySize = 8 * 1024 * 1024;
 
-                        var cert = SelfSignedCertificateHelper.GetOrCreateCertificate();
-                        options.Listen(IPAddress.Any, _port, listenOptions =>
+                        var cert = _certificateOverride ?? SelfSignedCertificateHelper.GetOrCreateCertificate();
+                        options.Listen(_listenAddress, _port, listenOptions =>
                         {
                             listenOptions.UseHttps(cert);
                         });
@@ -340,10 +376,22 @@ public class PlatypusRemoteServer : IDisposable
                                         QueueLimit = 0,
                                         AutoReplenishment = true
                                     }));
+                            options.AddPolicy("remote-auth", context =>
+                                RateLimitPartition.GetFixedWindowLimiter(
+                                    context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                                    _ => new FixedWindowRateLimiterOptions
+                                    {
+                                        PermitLimit = 10,
+                                        Window = TimeSpan.FromMinutes(1),
+                                        QueueLimit = 0,
+                                        AutoReplenishment = true
+                                    }));
                             options.OnRejected = async (rejection, cancellationToken) =>
                             {
                                 await rejection.HttpContext.Response.WriteAsJsonAsync(
-                                    new { error = "Too many unlock attempts. Try again later." },
+                                    new { error = rejection.HttpContext.Request.Path.StartsWithSegments("/api/auth")
+                                        ? "Too many authentication attempts. Try again later."
+                                        : "Too many unlock attempts. Try again later." },
                                     cancellationToken: cancellationToken);
                             };
                         });
@@ -365,10 +413,8 @@ public class PlatypusRemoteServer : IDisposable
                         });
 
                         // Register audio service bridge
-                        services.AddSingleton<IAudioServiceBridge>(sp => new AudioServiceBridge(
-                            EnhancedAudioPlayerService.Instance,
-                            this
-                        ));
+                        services.AddSingleton<IAudioServiceBridge>(sp => _audioBridgeOverride
+                            ?? new AudioServiceBridge(EnhancedAudioPlayerService.Instance, this));
 
                         // Register video service bridge
                         services.AddSingleton<IVideoServiceBridge>(sp => new VideoServiceBridge());
@@ -389,7 +435,6 @@ public class PlatypusRemoteServer : IDisposable
                         services.AddSingleton<PlatypusTools.Core.Services.TranscodingService>();
 
                         // Register Cloudflare Zero Trust validator (opt-in, disabled by default)
-                        var entraConfig = EntraConfigService.Instance.Load();
                         services.AddSingleton(new CloudflareZeroTrustValidator(
                             entraConfig.CloudflareZeroTrustEnabled,
                             entraConfig.CloudflareTeamDomain,
@@ -434,6 +479,52 @@ public class PlatypusRemoteServer : IDisposable
                             await next();
                         });
 
+                        app.Use(async (context, next) =>
+                        {
+                            var hasCookie = context.Request.Cookies.ContainsKey(RemoteSessionManager.CookieName)
+                                || context.Request.Cookies.ContainsKey("CF_Authorization");
+                            var unsafeMethod = !HttpMethods.IsGet(context.Request.Method)
+                                && !HttpMethods.IsHead(context.Request.Method)
+                                && !HttpMethods.IsOptions(context.Request.Method);
+                            if ((context.WebSockets.IsWebSocketRequest || unsafeMethod)
+                                && !IsAllowedBrowserOrigin(context, allowMissingOrigin: !hasCookie))
+                            {
+                                Log("Blocked remote request with an untrusted origin.");
+                                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                return;
+                            }
+                            await next();
+                        });
+
+                        app.Use(async (context, next) =>
+                        {
+                            var session = _sessions.Authenticate(
+                                context.Request.Cookies[RemoteSessionManager.CookieName],
+                                _cloudflareConfigured, _entraConfigured);
+                            if (session == null)
+                            {
+                                await next();
+                                return;
+                            }
+
+                            context.Items["AuthProvider"] = session.Provider;
+                            context.Items["CfEmail"] = session.Email;
+                            context.Items["CfClaims"] = session.Claims;
+                            context.Items["PairingIdentity"] = session.Identity;
+                            var originalCancellation = context.RequestAborted;
+                            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                                originalCancellation, session.Cancellation);
+                            context.RequestAborted = linked.Token;
+                            try
+                            {
+                                await next();
+                            }
+                            finally
+                            {
+                                context.RequestAborted = originalCancellation;
+                            }
+                        });
+
                         // Cloudflare Zero Trust JWT validation middleware
                         app.Use(async (context, next) =>
                         {
@@ -444,6 +535,7 @@ public class PlatypusRemoteServer : IDisposable
 
                                 // Allow health endpoint and static assets without auth
                                 if (path == "/health" || path == "/manifest.json" || path == "/sw.js"
+                                    || path == "/api/auth/pair"
                                     || IsPublicStaticAsset(path))
                                 {
                                     await next();
@@ -502,6 +594,8 @@ public class PlatypusRemoteServer : IDisposable
                                 // Allow health endpoint, static assets, and MSAL config without auth
                                 if (path == "/health" || path == "/manifest.json" || path == "/sw.js"
                                     || path == "/api/auth/config" || path == "/api/auth/status"
+                                    || path == "/api/auth/pair" || path == "/api/auth/entra-session"
+                                    || path.StartsWith("/authentication/", StringComparison.OrdinalIgnoreCase)
                                     || IsPublicStaticAsset(path)
                                     || path == "/" || path == "/index.html")
                                 {
@@ -566,6 +660,8 @@ public class PlatypusRemoteServer : IDisposable
                                 || path == "/sw.js"
                                 || path == "/api/auth/config"
                                 || path == "/api/auth/status"
+                                || path == "/api/auth/pair"
+                                || path == "/api/auth/entra-session"
                                 || path.StartsWith("/authentication/", StringComparison.OrdinalIgnoreCase)
                                 || IsPublicStaticAsset(path);
 
@@ -629,6 +725,12 @@ public class PlatypusRemoteServer : IDisposable
                                 var vault = context.RequestServices.GetRequiredService<IVaultServiceBridge>();
                                 if (!vault.IsUnlocked && !vault.IsMfaPending)
                                     _vaultOwner = null;
+                                if (_vaultOwner?.StartsWith("pairing:", StringComparison.Ordinal) == true
+                                    && !_sessions.IsIdentityActive(_vaultOwner))
+                                {
+                                    vault.Lock();
+                                    _vaultOwner = null;
+                                }
                                 if (_vaultOwner != null && !string.Equals(_vaultOwner, identity, StringComparison.Ordinal))
                                 {
                                     Log("Blocked vault request from a different authenticated identity.");
@@ -724,7 +826,8 @@ public class PlatypusRemoteServer : IDisposable
                                 }
                                 Log("Remote Desktop: client connecting...");
                                 var ws = await context.WebSockets.AcceptWebSocketAsync();
-                                await RemoteDesktop.RemoteDesktopWebSocketHandler.HandleSessionAsync(ws, context.RequestAborted);
+                                var handler = _webSocketHandlerOverride ?? RemoteDesktop.RemoteDesktopWebSocketHandler.HandleSessionAsync;
+                                await handler(ws, context.RequestAborted);
                                 Log("Remote Desktop: client disconnected");
                                 return;
                             }
@@ -806,13 +909,115 @@ public class PlatypusRemoteServer : IDisposable
 
                                 await context.Response.WriteAsJsonAsync(new
                                 {
-                                    authenticated = !string.IsNullOrEmpty(email),
+                                    authenticated = context.Items.ContainsKey("AuthProvider"),
                                     email = email,
                                     zeroTrustEnabled = isZeroTrustEnabled,
                                     entraIdEnabled = isEntraIdEnabled,
                                     provider = provider
                                 });
                             });
+
+                            endpoints.MapPost("/api/auth/pair", async context =>
+                            {
+                                if (_cloudflareConfigured || _entraConfigured)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                    await context.Response.WriteAsJsonAsync(new { error = "Direct pairing is disabled while an identity provider is configured." });
+                                    return;
+                                }
+                                if (!context.Request.IsHttps || !IsAllowedBrowserOrigin(context, allowMissingOrigin: false))
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                    await context.Response.WriteAsJsonAsync(new { error = "Pairing requires HTTPS and a same-origin request." });
+                                    return;
+                                }
+                                if (!context.Request.HasJsonContentType())
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+                                    await context.Response.WriteAsJsonAsync(new { error = "A JSON pairing request is required." });
+                                    return;
+                                }
+                                var bodyLimit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+                                if (bodyLimit?.IsReadOnly == false)
+                                    bodyLimit.MaxRequestBodySize = 1024;
+
+                                PairingRequest? request;
+                                try
+                                {
+                                    request = await context.Request.ReadFromJsonAsync<PairingRequest>();
+                                }
+                                catch (JsonException)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                                    await context.Response.WriteAsJsonAsync(new { error = "Invalid pairing request." });
+                                    return;
+                                }
+
+                                IssuedRemoteSession? issued;
+                                try
+                                {
+                                    issued = _sessions.ExchangePairingCode(request?.Code);
+                                }
+                                catch (InvalidOperationException ex)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                                    await context.Response.WriteAsJsonAsync(new { error = ex.Message });
+                                    return;
+                                }
+                                if (issued == null)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                                    await context.Response.WriteAsJsonAsync(new { error = "The pairing code is invalid or expired." });
+                                    return;
+                                }
+
+                                SetSessionCookie(context, issued);
+                                await context.Response.WriteAsJsonAsync(new { authenticated = true, expiresAt = issued.Session.ExpiresAt });
+                            }).RequireRateLimiting("remote-auth");
+
+                            endpoints.MapPost("/api/auth/entra-session", async context =>
+                            {
+                                if (_cloudflareConfigured || !_entraConfigured || !context.Request.IsHttps
+                                    || !IsAllowedBrowserOrigin(context, allowMissingOrigin: false))
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                    await context.Response.WriteAsJsonAsync(new { error = "Entra sessions require HTTPS, a same-origin request, and Entra ID authentication." });
+                                    return;
+                                }
+
+                                var header = context.Request.Headers.Authorization.FirstOrDefault();
+                                var token = header != null && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                                    ? header[7..] : null;
+                                var validator = context.RequestServices.GetRequiredService<EntraIdTokenValidator>();
+                                var result = await validator.ValidateTokenAsync(token);
+                                if (!result.IsAuthenticated)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                                    await context.Response.WriteAsJsonAsync(new { error = result.ErrorMessage });
+                                    return;
+                                }
+
+                                IssuedRemoteSession? issued;
+                                try
+                                {
+                                    issued = _sessions.CreateEntraSession(result);
+                                }
+                                catch (InvalidOperationException ex)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                                    await context.Response.WriteAsJsonAsync(new { error = ex.Message });
+                                    return;
+                                }
+                                if (issued == null)
+                                {
+                                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                                    await context.Response.WriteAsJsonAsync(new { error = "The Entra access token has expired." });
+                                    return;
+                                }
+
+                                SetSessionCookie(context, issued);
+                                await context.Response.WriteAsJsonAsync(new { authenticated = true, expiresAt = issued.Session.ExpiresAt });
+                            }).RequireRateLimiting("remote-auth");
 
                             // Auth config endpoint — provides MSAL.js configuration (no auth required)
                             endpoints.MapGet("/api/auth/config", async context =>
@@ -1748,6 +1953,7 @@ public class PlatypusRemoteServer : IDisposable
         {
             Log("Stopping Platypus Remote Server...");
             _cts.Cancel();
+            await RevokeRemoteSessionsAsync();
             await _host.StopAsync();
             _isRunning = false;
             Log("Platypus Remote Server stopped");
@@ -1757,6 +1963,48 @@ public class PlatypusRemoteServer : IDisposable
         {
             Log($"Error stopping server: {ex.Message}");
         }
+    }
+
+    public string GeneratePairingCode()
+    {
+        if (!DirectPairingAvailable)
+            throw new InvalidOperationException("Start the remote server without an identity provider to use direct pairing.");
+        return _sessions.CreatePairingCode();
+    }
+
+    public async Task RevokeRemoteSessionsAsync()
+    {
+        _sessions.RevokeAll();
+        await _vaultRequestLock.WaitAsync();
+        try
+        {
+            if (_host != null && _vaultOwner != null)
+                _host.Services.GetRequiredService<IVaultServiceBridge>().Lock();
+            _vaultOwner = null;
+        }
+        finally
+        {
+            _vaultRequestLock.Release();
+        }
+    }
+
+    private static void SetSessionCookie(HttpContext context, IssuedRemoteSession issued)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Cookies.Append(RemoteSessionManager.CookieName, issued.Token, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            Expires = issued.Session.ExpiresAt,
+            IsEssential = true
+        });
+    }
+
+    private sealed class PairingRequest
+    {
+        public string? Code { get; set; }
     }
 
     internal void OnClientConnected(RemoteClientInfo client)
@@ -1789,7 +2037,10 @@ public class PlatypusRemoteServer : IDisposable
             ["/index.html"] = ("PlatypusTools.UI.Resources.Remote.index.html", "text/html"),
             ["/app.js"] = ("PlatypusTools.UI.Resources.Remote.app.js", "application/javascript"),
             ["/manifest.json"] = ("PlatypusTools.UI.Resources.Remote.manifest.json", "application/json"),
-            ["/sw.js"] = ("PlatypusTools.UI.Resources.Remote.sw.js", "application/javascript")
+            ["/sw.js"] = ("PlatypusTools.UI.Resources.Remote.sw.js", "application/javascript"),
+            ["/authentication/redirect.html"] = ("PlatypusTools.UI.Resources.Remote.entra-redirect.html", "text/html"),
+            ["/msal-browser.min.js"] = ("PlatypusTools.UI.Resources.Remote.msal-browser.min.js", "application/javascript"),
+            ["/msal-redirect-bridge.min.js"] = ("PlatypusTools.UI.Resources.Remote.msal-redirect-bridge.min.js", "application/javascript")
         };
 
         // Handle icon requests with a placeholder
@@ -1832,6 +2083,7 @@ public class PlatypusRemoteServer : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        _sessions.RevokeAll();
         _host?.Dispose();
         _cts.Dispose();
     }

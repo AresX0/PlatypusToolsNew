@@ -18,6 +18,22 @@ public partial class RemoteDesktopView : UserControl
         InitializeComponent();
     }
 
+    private void RemotePairingPassword_Changed(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel != null)
+            ViewModel.PairingCode = RemotePairingPassword.Password;
+    }
+
+    private void AuthenticationMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        RemotePairingPassword?.Clear();
+    }
+
+    private void ConnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        Dispatcher.InvokeAsync(() => RemotePairingPassword.Clear());
+    }
+
     // ── Mouse events on the remote desktop image ──
 
     private void DesktopImage_MouseMove(object sender, MouseEventArgs e)

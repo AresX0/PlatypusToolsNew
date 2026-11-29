@@ -1,12 +1,17 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
 using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Microsoft.Identity.Client;
 using PlatypusTools.UI.Services;
 using PlatypusTools.UI.Services.RemoteServer;
 
@@ -23,6 +28,8 @@ public class RemoteDesktopViewModel : BindableBase
     private string _hostAddress = "";
     private int _hostPort = 47392;
     private bool _useHttps = true;
+    private string _authenticationMode = "Pairing code";
+    private string _pairingCode = "";
     private bool _isConnected;
     private bool _isConnecting;
     private string _statusMessage = "Not connected";
@@ -65,6 +72,25 @@ public class RemoteDesktopViewModel : BindableBase
     {
         get => _useHttps;
         set => SetProperty(ref _useHttps, value);
+    }
+
+    public IReadOnlyList<string> AuthenticationModes { get; } =
+        new[] { "Pairing code", "Entra ID", "Cloudflare Access", "None (legacy)" };
+
+    public string AuthenticationMode
+    {
+        get => _authenticationMode;
+        set
+        {
+            if (SetProperty(ref _authenticationMode, value))
+                PairingCode = "";
+        }
+    }
+
+    public string PairingCode
+    {
+        get => _pairingCode;
+        set => SetProperty(ref _pairingCode, value);
     }
 
     public bool IsConnected
@@ -253,70 +279,63 @@ public class RemoteDesktopViewModel : BindableBase
         {
             _cts = new CancellationTokenSource();
             _ws = new ClientWebSocket();
-
-            // Build WebSocket URL
+            var origin = RemoteDesktopAuthentication.CreateOrigin(HostAddress, HostPort, UseHttps);
             var scheme = UseHttps ? "wss" : "ws";
-            var uri = new Uri($"{scheme}://{HostAddress}:{HostPort}/ws/remote-desktop");
-
-            // Self-signed certs are validated using TOFU (trust-on-first-use) thumbprint pinning.
-            // First-time connections prompt the user to verify the SHA-256 fingerprint and trust it.
-            // Subsequent connections require the same fingerprint or refuse the connection.
+            var uri = new UriBuilder(origin) { Scheme = scheme, Path = "/ws/remote-desktop" }.Uri;
+            var hostKey = $"{origin.Host}:{origin.Port}";
             if (UseHttps)
             {
-                var hostKey = $"{HostAddress}:{HostPort}";
                 _ws.Options.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
+                    ValidateRemoteCertificate(hostKey, cert, errors);
+            }
+
+            _ws.Options.SetRequestHeader("Origin", origin.GetLeftPart(UriPartial.Authority));
+            if (AuthenticationMode == "Pairing code" || AuthenticationMode == "Entra ID")
+            {
+                var cookies = new CookieContainer();
+                using var handler = new HttpClientHandler
                 {
-                    if (cert is null) return false;
-                    if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-
-                    // Self-signed / unknown CA — fall back to pinning.
-                    var pinned = _pinService.GetPin(hostKey);
-                    var current = CertificatePinService.ComputeThumbprint(cert);
-
-                    if (pinned is null)
-                    {
-                        // First connection — prompt user to trust. Must run on the UI thread.
-                        var prompt =
-                            $"The remote server at {hostKey} is using a self-signed certificate.\n\n" +
-                            $"SHA-256 fingerprint:\n{FormatThumbprint(current)}\n\n" +
-                            "Verify this fingerprint matches the server you intend to connect to.\n\n" +
-                            "Trust this certificate for future connections?";
-                        var trust = false;
-                        try
-                        {
-                            var dispatcher = System.Windows.Application.Current?.Dispatcher;
-                            if (dispatcher != null)
-                            {
-                                trust = dispatcher.Invoke(() =>
-                                    MessageBox.Show(prompt, "Untrusted Remote Certificate",
-                                        MessageBoxButton.YesNo, MessageBoxImage.Warning)
-                                    == MessageBoxResult.Yes);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"[RemoteDesktop] Trust prompt failed: {ex.Message}");
-                            return false;
-                        }
-
-                        if (trust)
-                        {
-                            _pinService.Pin(hostKey, current);
-                            return true;
-                        }
-                        return false;
-                    }
-
-                    // Mismatch = potential MitM. Reject and warn user.
-                    if (!string.Equals(pinned, current, StringComparison.OrdinalIgnoreCase))
-                    {
-                        Debug.WriteLine(
-                            $"[RemoteDesktop] CERT PIN MISMATCH for {hostKey}. " +
-                            $"Expected {pinned}, got {current}.");
-                        return false;
-                    }
-                    return true;
+                    CookieContainer = cookies,
+                    AllowAutoRedirect = false,
+                    ServerCertificateCustomValidationCallback = (request, cert, chain, errors) =>
+                        ValidateRemoteCertificate(hostKey, cert, errors)
                 };
+                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+                if (AuthenticationMode == "Pairing code")
+                {
+                    var code = PairingCode;
+                    PairingCode = "";
+                    await RemoteDesktopAuthentication.PairAsync(client, origin, code, _cts.Token);
+                }
+                else
+                {
+                    var config = await RemoteDesktopAuthentication.GetEntraConfigurationAsync(client, origin, _cts.Token);
+                    StatusMessage = "Complete Entra ID sign-in in your browser...";
+                    var identityClient = PublicClientApplicationBuilder.Create(config.ClientId)
+                        .WithAuthority(config.Authority)
+                        .WithRedirectUri("http://localhost")
+                        .Build();
+                    var result = await identityClient.AcquireTokenInteractive(config.Scopes)
+                        .WithUseEmbeddedWebView(false)
+                        .ExecuteAsync(_cts.Token);
+                    await RemoteDesktopAuthentication.ExchangeEntraTokenAsync(client, origin, result.AccessToken, _cts.Token);
+                }
+                if (cookies.GetCookies(origin)[RemoteSessionManager.CookieName] == null)
+                    throw new InvalidOperationException("The remote server did not issue an authentication session.");
+                _ws.Options.Cookies = cookies;
+            }
+            else if (AuthenticationMode == "Cloudflare Access")
+            {
+                if (!UseHttps)
+                    throw new InvalidOperationException("Cloudflare Access requires HTTPS.");
+                StatusMessage = "Complete Cloudflare Access sign-in in your browser...";
+                var token = await GetCloudflareTokenAsync(origin, _cts.Token);
+                _ws.Options.SetRequestHeader("cf-access-token", token);
+                _ws.Options.SetRequestHeader("Cf-Access-Jwt-Assertion", token);
+            }
+            else if (AuthenticationMode != "None (legacy)")
+            {
+                throw new InvalidOperationException("Select a supported authentication method.");
             }
 
             await _ws.ConnectAsync(uri, _cts.Token);
@@ -330,15 +349,115 @@ public class RemoteDesktopViewModel : BindableBase
             SaveSettings();
 
             // Start receiving frames
-            _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
+            var cancellationToken = _cts.Token;
+            _ = Task.Run(() => ReceiveLoopAsync(cancellationToken));
         }
         catch (Exception ex)
         {
             IsConnecting = false;
-            StatusMessage = $"Connection failed: {ex.Message}";
-            Debug.WriteLine($"[RemoteDesktop Client] Connect error: {ex}");
             await DisconnectAsync();
+            StatusMessage = $"Connection failed: {ex.Message}";
+            Debug.WriteLine($"[RemoteDesktop Client] Connect error: {ex.GetType().Name}");
         }
+    }
+
+    private static bool ValidateRemoteCertificate(string hostKey, X509Certificate? cert, SslPolicyErrors errors)
+    {
+        if (cert == null) return false;
+        if (errors == SslPolicyErrors.None) return true;
+
+        var pinned = _pinService.GetPin(hostKey);
+        var current = CertificatePinService.ComputeThumbprint(cert);
+        if (pinned == null)
+        {
+            var prompt =
+                $"The remote server at {hostKey} is using a self-signed certificate.\n\n" +
+                $"SHA-256 fingerprint:\n{FormatThumbprint(current)}\n\n" +
+                "Verify this fingerprint matches the server you intend to connect to.\n\n" +
+                "Trust this certificate for future connections?";
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            var trust = dispatcher != null && dispatcher.Invoke(() =>
+                MessageBox.Show(prompt, "Untrusted Remote Certificate", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+                == MessageBoxResult.Yes);
+            if (trust) _pinService.Pin(hostKey, current);
+            return trust;
+        }
+
+        if (!string.Equals(pinned, current, StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.WriteLine($"[RemoteDesktop] CERT PIN MISMATCH for {hostKey}.");
+            return false;
+        }
+        return true;
+    }
+
+    private static async Task<string> GetCloudflareTokenAsync(Uri origin, CancellationToken cancellationToken)
+    {
+        var executable = CloudflareTunnelService.ResolveCloudflaredPath();
+        if (!File.Exists(executable))
+            throw new InvalidOperationException("Install cloudflared from Settings > Dependencies to use Cloudflare Access.");
+
+        var url = origin.GetLeftPart(UriPartial.Authority);
+        var temporaryHome = Directory.CreateTempSubdirectory("PlatypusAccess-");
+        try
+        {
+            await RunCloudflaredAsync(executable, ["access", "login", url], temporaryHome.FullName, cancellationToken);
+            var token = (await RunCloudflaredAsync(executable, ["access", "token", $"-app={url}"],
+                temporaryHome.FullName, cancellationToken)).Trim();
+            if (token.Length is < 20 or > 16384 || token.Count(c => c == '.') != 2
+                || token.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_' && c != '.'))
+                throw new InvalidOperationException("Cloudflare Access did not return a valid application token.");
+            return token;
+        }
+        finally
+        {
+            try
+            {
+                temporaryHome.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Could not remove temporary Cloudflare credentials at {temporaryHome.FullName}. Remove that folder manually.", ex);
+            }
+        }
+    }
+
+    private static async Task<string> RunCloudflaredAsync(
+        string executable, string[] arguments, string temporaryHome, CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.Environment["HOME"] = temporaryHome;
+        foreach (var argument in arguments)
+            startInfo.ArgumentList.Add(argument);
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Unable to start cloudflared.");
+        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var errors = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+            throw;
+        }
+        await errors;
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"Cloudflare Access sign-in failed (exit code {process.ExitCode}).");
+        return await output;
     }
 
     private static string FormatThumbprint(string hex)
@@ -382,6 +501,8 @@ public class RemoteDesktopViewModel : BindableBase
         ConnectionInfo = "";
         Fps = 0;
         FrameImage = null;
+        _cts?.Dispose();
+        _cts = null;
     }
 
     #endregion

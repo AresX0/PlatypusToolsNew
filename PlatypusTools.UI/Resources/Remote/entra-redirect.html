@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Completing sign-in</title>
+</head>
+<body>
+    <p id="status">Completing sign-in. You may close this window if it remains open.</p>
+    <script src="/msal-redirect-bridge.min.js"></script>
+    <script>
+        msalRedirectBridge.broadcastResponseToMainFrame().catch(error => {
+            document.getElementById('status').textContent = `Sign-in could not be completed: ${error.message}`;
+        });
+    </script>
+</body>
+</html>

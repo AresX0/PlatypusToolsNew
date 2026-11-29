@@ -2307,6 +2307,10 @@ namespace PlatypusTools.UI.Views
                 }
                 if (StartRemoteServerBtn != null) StartRemoteServerBtn.IsEnabled = false;
                 if (StopRemoteServerBtn != null) StopRemoteServerBtn.IsEnabled = true;
+                if (GenerateRemotePairingBtn != null) GenerateRemotePairingBtn.IsEnabled = server.DirectPairingAvailable;
+                if (RevokeRemoteSessionsBtn != null) RevokeRemoteSessionsBtn.IsEnabled = true;
+                if (!server.DirectPairingAvailable && RemotePairingStatus != null)
+                    RemotePairingStatus.Text = "Direct pairing is unavailable while an identity provider is enabled.";
             }
             else
             {
@@ -2317,6 +2321,39 @@ namespace PlatypusTools.UI.Views
                 }
                 if (StartRemoteServerBtn != null) StartRemoteServerBtn.IsEnabled = true;
                 if (StopRemoteServerBtn != null) StopRemoteServerBtn.IsEnabled = false;
+                if (GenerateRemotePairingBtn != null) GenerateRemotePairingBtn.IsEnabled = false;
+                if (RevokeRemoteSessionsBtn != null) RevokeRemoteSessionsBtn.IsEnabled = false;
+                if (RemotePairingCodeBox != null) RemotePairingCodeBox.Text = "";
+                if (RemotePairingStatus != null) RemotePairingStatus.Text = "Start the remote server to generate a code.";
+            }
+        }
+
+        private void GenerateRemotePairing_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var server = App.RemoteServer ?? throw new InvalidOperationException("The remote server is not running.");
+                RemotePairingCodeBox.Text = server.GeneratePairingCode();
+                RemotePairingStatus.Text = "Code expires in two minutes and can be used once.";
+            }
+            catch (Exception ex)
+            {
+                RemotePairingStatus.Text = $"Unable to generate a pairing code: {ex.Message}";
+            }
+        }
+
+        private async void RevokeRemoteSessions_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var server = App.RemoteServer ?? throw new InvalidOperationException("The remote server is not running.");
+                await server.RevokeRemoteSessionsAsync();
+                RemotePairingCodeBox.Text = "";
+                RemotePairingStatus.Text = "Remote sessions and outstanding pairing codes were revoked.";
+            }
+            catch (Exception ex)
+            {
+                RemotePairingStatus.Text = $"Unable to revoke remote sessions: {ex.Message}";
             }
         }
         

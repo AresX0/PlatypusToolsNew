@@ -160,11 +160,16 @@ To uninstall:
 
 ## Security Considerations
 
-1. **No authentication by default** - Anyone with the URL can access your player
-2. Consider adding:
-   - Cloudflare Access (free for up to 50 users) - **See below**
-   - Basic auth via Cloudflare Workers
-   - IP restrictions in Cloudflare firewall rules
+The embedded remote server requires a one-use pairing code when Cloudflare
+Access or Entra ID authentication is not enabled. Share pairing codes only
+through a trusted channel. For additional protection of an internet-facing
+tunnel, configure Cloudflare Access and restrict allowed users and IPs.
+
+The native Remote Desktop client's Cloudflare Access sign-in uses cloudflared.
+It writes temporary credentials in an isolated temporary folder and removes
+that folder after sign-in. An unexpected application or system crash can leave
+the temporary folder behind; remove any `PlatypusAccess-` folder from your
+user's temporary directory if this occurs.
 
 ---
 

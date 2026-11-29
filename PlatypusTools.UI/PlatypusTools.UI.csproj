@@ -25,7 +25,7 @@
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>PlatypusTools.UI</RootNamespace>
-    <Version>4.0.5.2</Version>
+    <Version>4.0.5.3</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
@@ -58,6 +58,9 @@
     <EmbeddedResource Include="Resources\Remote\app.js" />
     <EmbeddedResource Include="Resources\Remote\manifest.json" />
     <EmbeddedResource Include="Resources\Remote\sw.js" />
+    <EmbeddedResource Include="Resources\Remote\entra-redirect.html" />
+    <EmbeddedResource Include="Resources\Remote\msal-browser.min.js" />
+    <EmbeddedResource Include="Resources\Remote\msal-redirect-bridge.min.js" />
     <EmbeddedResource Include="Assets\honmoon_americas.png" />
     <EmbeddedResource Include="Assets\honmoon_world_bg.png" />
   </ItemGroup>
@@ -65,6 +68,11 @@
     <ProjectReference Include="..\PlatypusTools.Core\PlatypusTools.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Resources\Remote\msal-browser.LICENSE">
+      <TargetPath>Licenses\msal-browser.LICENSE</TargetPath>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="Assets\SecureBrowser\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

@@ -46,7 +46,39 @@
                 <CheckBox Content="HTTPS" IsChecked="{Binding UseHttps}" Foreground="#CCCCCC"
                           VerticalAlignment="Center" Margin="0,0,12,0"/>
 
+                <TextBlock Text="Authentication:" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <ComboBox ItemsSource="{Binding AuthenticationModes}" SelectedItem="{Binding AuthenticationMode}"
+                          Width="150" VerticalAlignment="Center" Margin="0,0,8,0"
+                          SelectionChanged="AuthenticationMode_SelectionChanged"/>
+                <TextBlock Text="Code:" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="0,0,4,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding AuthenticationMode}" Value="Pairing code">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <PasswordBox x:Name="RemotePairingPassword" Width="160" VerticalAlignment="Center" Margin="0,0,8,0"
+                             PasswordChanged="RemotePairingPassword_Changed"
+                             ToolTip="Enter the one-use code generated on the remote computer">
+                    <PasswordBox.Style>
+                        <Style TargetType="PasswordBox">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding AuthenticationMode}" Value="Pairing code">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </PasswordBox.Style>
+                </PasswordBox>
+
                 <Button Content="{Binding ConnectButtonText}" Command="{Binding ConnectCommand}"
+                        Click="ConnectButton_Click"
                         IsEnabled="{Binding CanConnect}"
                         MinWidth="100" Padding="8,4" Margin="2,0" VerticalAlignment="Center">
                     <Button.Style>

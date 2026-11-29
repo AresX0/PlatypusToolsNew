@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.IdentityModel.Validators;
 
 namespace PlatypusTools.UI.Services.RemoteServer;
 
@@ -53,6 +54,13 @@ public class EntraIdTokenValidator
         }
     }
 
+    internal EntraIdTokenValidator(bool enabled, string clientId, string tenantId, string apiScopeId,
+        ConfigurationManager<OpenIdConnectConfiguration> configurationManager)
+        : this(enabled, clientId, tenantId, apiScopeId)
+    {
+        _configManager = configurationManager;
+    }
+
     /// <summary>
     /// Validates an Entra ID access token (Bearer token from MSAL.js).
     /// </summary>
@@ -67,7 +75,8 @@ public class EntraIdTokenValidator
         try
         {
             var config = await GetOidcConfigAsync();
-            if (config == null)
+            var configManager = _configManager;
+            if (config == null || configManager == null)
                 return EntraIdAuthResult.Failure("Failed to fetch Entra ID OIDC configuration");
 
             // Build audience list: the app URI (api://{clientId}) and the raw client ID
@@ -82,31 +91,44 @@ public class EntraIdTokenValidator
             var validationParams = new TokenValidationParameters
             {
                 ValidateIssuer = true,
-                ValidIssuers = new[]
-                {
-                    $"https://login.microsoftonline.com/{_tenantId}/v2.0",
-                    $"https://sts.windows.net/{_tenantId}/",
-                    // For multi-tenant apps
-                    "https://login.microsoftonline.com/common/v2.0",
-                    $"https://login.microsoftonline.com/{_tenantId}/"
-                },
+                IssuerValidator = (issuer, token, _) => ValidateIssuer(issuer, token, config),
                 ValidateAudience = true,
                 ValidAudiences = validAudiences,
                 ValidateLifetime = true,
-                IssuerSigningKeys = config.SigningKeys,
                 ValidateIssuerSigningKey = true,
+                ConfigurationManager = configManager,
                 ClockSkew = TimeSpan.FromMinutes(2)
             };
-
-            // For multi-tenant, skip strict issuer validation
-            if (_tenantId.Equals("common", StringComparison.OrdinalIgnoreCase)
-                || _tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase))
+            validationParams.EnableAadSigningKeyIssuerValidation();
+            var validateSigningKey = validationParams.IssuerSigningKeyValidatorUsingConfiguration
+                ?? throw new InvalidOperationException("Signing-key issuer validation is unavailable");
+            validationParams.IssuerSigningKeyValidatorUsingConfiguration = (key, token, parameters, signingConfig) =>
             {
-                validationParams.ValidateIssuer = false;
-            }
+                if (signingConfig is not OpenIdConnectConfiguration oidc
+                    || oidc.JsonWebKeySet == null
+                    || !oidc.JsonWebKeySet.Keys.Any(webKey =>
+                        webKey.Kid == key.KeyId
+                        && webKey.AdditionalData.TryGetValue("issuer", out var value)
+                        && value is string keyIssuer
+                        && !string.IsNullOrWhiteSpace(keyIssuer)))
+                {
+                    throw new SecurityTokenInvalidIssuerException("Signing key is missing issuer metadata");
+                }
+
+                return validateSigningKey(key, token, parameters, signingConfig);
+            };
 
             var handler = new JwtSecurityTokenHandler();
             var principal = handler.ValidateToken(accessToken, validationParams, out var validatedToken);
+
+            if (validatedToken is not JwtSecurityToken jwt
+                || !jwt.Payload.TryGetValue("scp", out var scopeValue)
+                || scopeValue is not string scopes
+                || !scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Contains("access_as_user", StringComparer.Ordinal))
+            {
+                return EntraIdAuthResult.Failure("Token is missing the required access_as_user delegated scope");
+            }
 
             // Extract user info from claims
             var email = principal.FindFirst("email")?.Value
@@ -140,7 +162,7 @@ public class EntraIdTokenValidator
                 ["acrs"] = acrs,
                 ["sub"] = principal.FindFirst("sub")?.Value
                     ?? principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            });
+            }, new DateTimeOffset(validatedToken.ValidTo, TimeSpan.Zero));
         }
         catch (SecurityTokenExpiredException)
         {
@@ -195,6 +217,38 @@ public class EntraIdTokenValidator
 
         var domain = "@" + email.Split('@').LastOrDefault();
         return _allowedEmails.Contains(domain);
+    }
+
+    private string ValidateIssuer(string issuer, SecurityToken token, OpenIdConnectConfiguration config)
+    {
+        if (token is not JwtSecurityToken jwt
+            || !jwt.Payload.TryGetValue("tid", out var tenantValue)
+            || tenantValue is not string tenantId
+            || !Guid.TryParseExact(tenantId, "D", out _))
+        {
+            throw new SecurityTokenInvalidIssuerException("Token is missing a valid tenant ID");
+        }
+
+        var v2Issuer = $"https://login.microsoftonline.com/{tenantId}/v2.0";
+        var v1Issuer = $"https://sts.windows.net/{tenantId}/";
+        if (!string.Equals(issuer, v2Issuer, StringComparison.Ordinal)
+            && !string.Equals(issuer, v1Issuer, StringComparison.Ordinal))
+        {
+            throw new SecurityTokenInvalidIssuerException("Token issuer does not match its tenant");
+        }
+
+        var isCommon = _tenantId.Equals("common", StringComparison.OrdinalIgnoreCase);
+        var isOrganizations = _tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase);
+        if (isOrganizations
+            && tenantId.Equals("9188040d-6c67-4c5b-b112-36a304b66dad", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SecurityTokenInvalidIssuerException("Personal accounts are not allowed by the organizations authority");
+        }
+
+        if (!isCommon && !isOrganizations && !string.Equals(config.Issuer, v2Issuer, StringComparison.Ordinal))
+            throw new SecurityTokenInvalidIssuerException("Token tenant does not match the configured authority");
+
+        return issuer;
     }
 
     private async Task<OpenIdConnectConfiguration?> GetOidcConfigAsync()
@@ -252,11 +306,13 @@ public class EntraIdAuthResult
     public string? Email { get; init; }
     public string? ErrorMessage { get; init; }
     public Dictionary<string, string?>? Claims { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
     public bool RequiresStepUp { get; init; }
     public string? RequiredAuthContext { get; init; }
 
-    public static EntraIdAuthResult Success(string email, string? message = null, Dictionary<string, string?>? claims = null)
-        => new() { IsAuthenticated = true, Email = email, ErrorMessage = message, Claims = claims };
+    public static EntraIdAuthResult Success(
+        string email, string? message = null, Dictionary<string, string?>? claims = null, DateTimeOffset? expiresAt = null)
+        => new() { IsAuthenticated = true, Email = email, ErrorMessage = message, Claims = claims, ExpiresAt = expiresAt };
 
     public static EntraIdAuthResult Failure(string error)
         => new() { IsAuthenticated = false, ErrorMessage = error };

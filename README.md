@@ -44,6 +44,14 @@ A comprehensive Windows system utility combining file management, media conversi
     Remote vault access requires a stable authenticated identity. Only the
     identity that unlocked the vault can use it until it is locked again.
 
+    The embedded remote server requires authentication. With no identity
+    provider enabled, start the server, open **Settings → Remote Control →
+    Secure Direct Pairing**, and generate a code for the browser or Remote
+    Desktop client. Share it through a trusted channel: it expires after two
+    minutes and can be used once. Pairing sessions last at most eight hours;
+    **Revoke Sessions** ends pairing and Entra sessions. Verify self-signed
+    certificate fingerprints through a separate trusted channel.
+
     Encrypted clipboard sync requires HTTPS with a Windows-trusted certificate,
     or a SHA-256 certificate fingerprint verified through a separate trusted
     channel for a self-signed peer. Plugin registry downloads require an HTTPS

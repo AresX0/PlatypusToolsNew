@@ -436,7 +436,7 @@
                         
                         <GroupBox Header="Current Version">
                             <StackPanel Margin="8">
-                                <TextBlock x:Name="CurrentVersionText" Text="Version: 4.0.5.2"/>
+                                <TextBlock x:Name="CurrentVersionText" Text="Version: 4.0.5.3"/>
                                 <TextBlock x:Name="LastCheckText" Text="Last checked: Never" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,4,0,0"/>
                                 <Button Content="Check for Updates Now" MinWidth="180" HorizontalAlignment="Left" Margin="0,12,0,0" Click="CheckUpdates_Click"/>
                             </StackPanel>
@@ -946,7 +946,10 @@
                                             <Run FontWeight="SemiBold">Step 5:</Run><Run> In your app, go to "Expose an API" → Set Application ID URI → Add scope "access_as_user"</Run>
                                         </TextBlock>
                                         <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0">
-                                            <Run FontWeight="SemiBold">Step 6:</Run><Run> Go to "Authentication" → Add platform → Single-page application → Add redirect URI: </Run><Run FontFamily="Consolas">https://localhost:47392/authentication/login-callback</Run>
+                                            <Run FontWeight="SemiBold">Step 6:</Run><Run> Go to "Authentication" → Add platform → Single-page application → Add redirect URI: </Run><Run FontFamily="Consolas">https://localhost:47392/authentication/redirect.html</Run><Run> (also add this path for each remote HTTPS origin).</Run>
+                                        </TextBlock>
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0">
+                                            <Run FontWeight="SemiBold">Step 7:</Run><Run> Add platform → Mobile and desktop applications → Add redirect URI: </Run><Run FontFamily="Consolas">http://localhost</Run>
                                         </TextBlock>
                                         <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,6,0,0">
                                             <Run>📖 For the full walkthrough with screenshots, open Help → Authentication section, or see DOCS/ENTRA_ID_SETUP.md</Run>
@@ -1064,11 +1067,29 @@
                             </StackPanel>
                         </GroupBox>
 
+                        <GroupBox Header="Secure Direct Pairing" Margin="0,0,0,16">
+                            <StackPanel Margin="8">
+                                <TextBlock Text="When no identity provider is enabled, generate a one-use code and share it with the other device over a trusted channel. Codes expire after two minutes."
+                                           TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,8"/>
+                                <WrapPanel>
+                                    <Button x:Name="GenerateRemotePairingBtn" Content="Generate Code" Click="GenerateRemotePairing_Click"
+                                            Background="#FF4CAF50" Foreground="White" Margin="0,0,8,4" IsEnabled="False"/>
+                                    <Button x:Name="RevokeRemoteSessionsBtn" Content="Revoke Sessions" Click="RevokeRemoteSessions_Click"
+                                            Background="#FFFF9800" Foreground="White" Margin="0,0,8,4" IsEnabled="False"/>
+                                </WrapPanel>
+                                <TextBox x:Name="RemotePairingCodeBox" IsReadOnly="True" FontFamily="Consolas"
+                                         HorizontalAlignment="Left" MinWidth="300" Margin="0,4,0,0"
+                                         ToolTip="This code grants remote access. Share it only with the intended device."/>
+                                <TextBlock x:Name="RemotePairingStatus" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            </StackPanel>
+                        </GroupBox>
+
                         <GroupBox Header="Connection Info" Margin="0,0,0,16">
                             <StackPanel Margin="8">
                                 <TextBlock Text="To control audio from another device:" Margin="0,0,0,8"/>
                                 <TextBlock Text="1. Make sure both devices are on the same network" Margin="12,2"/>
-                                <TextBlock Text="2. Scan the QR code or enter the URL below" Margin="12,2"/>
+                                <TextBlock Text="2. Scan the QR code or enter the URL below, then authenticate or pair" Margin="12,2"/>
                                 
                                 <Grid Margin="0,16,0,0">
                                     <Grid.ColumnDefinitions>

@@ -104,6 +104,19 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
 ---
 
+## Microsoft Authentication Library for JavaScript
+
+**Repository:** https://github.com/AzureAD/microsoft-authentication-library-for-js
+
+**License:** MIT. The copyright and license notice is distributed in
+`Licenses/msal-browser.LICENSE`. The locally embedded browser and redirect
+bridge bundles are from `@azure/msal-browser` 5.30.0.
+
+**Usage in PlatypusTools:**
+- Entra ID sign-in for Platypus Remote
+
+---
+
 ## SixLabors.ImageSharp
 
 **Repository:** https://github.com/SixLabors/ImageSharp

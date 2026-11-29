@@ -126,6 +126,7 @@ license-keys*.txt
 *.nupkg
 .nuget/
 packages/
+PlatypusTools.UI/Resources/Remote/node_modules/
 
 # ===================
 # Rider/ReSharper

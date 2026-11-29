@@ -45,7 +45,7 @@ class PlatypusRemote {
     async init() {
         this.bindElements();
         
-        // Check Cloudflare Zero Trust auth before proceeding
+        // Check remote authentication before proceeding
         if (!await this.checkAuth()) return;
         
         this.bindEvents();
@@ -69,36 +69,37 @@ class PlatypusRemote {
         return response;
     }
 
-    // Check Cloudflare Zero Trust authentication status
     async checkAuth() {
         try {
-            const res = await fetch('/api/auth/status');
+            const res = await fetch('/api/auth/status', { cache: 'no-store' });
             if (res.status === 401) {
-                // No valid CF Access token — show login message
                 const data = await res.json().catch(() => ({}));
-                this.showAuthRequired(data.message || 'Cloudflare Zero Trust authentication required');
+                this.showAuthRequired(data.message || 'Please authenticate through Cloudflare Access.');
                 return false;
             }
-            if (res.ok) {
-                const auth = await res.json();
-                if (auth.zeroTrustEnabled && !auth.authenticated) {
+            if (!res.ok) throw new Error(`Authentication status returned ${res.status}`);
+
+            const auth = await res.json();
+            if (!auth.authenticated) {
+                if (auth.zeroTrustEnabled) {
                     this.showAuthRequired('Please authenticate through Cloudflare Access to continue.');
-                    return false;
+                } else if (auth.entraIdEnabled) {
+                    await this.prepareEntraSignIn();
+                    this.showAuthRequired('Sign in with the account allowed by the remote server.', 'entra');
+                } else {
+                    this.showAuthRequired('Generate a pairing code in Settings on the remote computer.', 'pairing');
                 }
-                if (auth.authenticated && auth.email) {
-                    this.authEmail = auth.email;
-                }
+                return false;
             }
+            if (auth.email) this.authEmail = auth.email;
             return true;
         } catch (err) {
-            // Network error or server down — let it fall through to normal connect
-            console.warn('Auth check failed (server may be down):', err.message);
-            return true;
+            this.showAuthRequired(`Unable to check authentication: ${err.message}`);
+            return false;
         }
     }
 
-    // Display authentication-required screen
-    showAuthRequired(message) {
+    showAuthRequired(message, mode = 'retry') {
         const loadingView = this.elements?.loadingView || document.getElementById('loadingView');
         const mainView = this.elements?.mainView || document.getElementById('mainView');
         const bottomNav = this.elements?.bottomNav || document.getElementById('bottomNav');
@@ -111,14 +112,105 @@ class PlatypusRemote {
                 <div style="text-align:center; padding:40px 20px; max-width:400px;">
                     <div style="font-size:64px; margin-bottom:20px;">🛡️</div>
                     <h2 style="margin:0 0 12px; color:#fff;">Authentication Required</h2>
-                    <p style="color:#aaa; margin:0 0 20px; line-height:1.5;">${message}</p>
-                    <p style="color:#888; font-size:13px;">This server is protected by Cloudflare Zero Trust.<br>
-                    You will be redirected to the login page automatically.</p>
-                    <button onclick="location.reload()" 
-                            style="margin-top:20px; padding:12px 32px; background:#2196F3; color:#fff; border:none; border-radius:8px; font-size:15px; cursor:pointer;">
-                        🔄 Retry
-                    </button>
+                    <p id="remoteAuthMessage" style="color:#aaa; margin:0 0 20px; line-height:1.5;"></p>
+                    <div id="remoteAuthControls"></div>
+                    <p id="remoteAuthError" role="alert" style="color:#ff9800; margin-top:12px;"></p>
                 </div>`;
+            document.getElementById('remoteAuthMessage').textContent = message;
+            const controls = document.getElementById('remoteAuthControls');
+            if (mode === 'pairing') {
+                controls.innerHTML = `
+                    <input id="remotePairingCode" type="text" autocomplete="one-time-code" maxlength="39"
+                           aria-label="Pairing code" placeholder="Pairing code"
+                           style="padding:12px; width:100%; font-size:16px; text-align:center;">
+                    <button id="remotePairButton" style="margin-top:12px; padding:12px 32px; background:#4CAF50; color:#fff; border:0; border-radius:8px;">Pair device</button>`;
+                document.getElementById('remotePairButton').addEventListener('click', () => this.pairDevice());
+            } else if (mode === 'entra') {
+                controls.innerHTML = '<button id="remoteEntraButton" style="padding:12px 32px; background:#2196F3; color:#fff; border:0; border-radius:8px;">Sign in</button>';
+                document.getElementById('remoteEntraButton').addEventListener('click', () => this.signInWithEntra());
+            } else {
+                controls.innerHTML = '<button id="remoteRetryButton" style="padding:12px 32px; background:#2196F3; color:#fff; border:0; border-radius:8px;">Retry</button>';
+                document.getElementById('remoteRetryButton').addEventListener('click', () => location.reload());
+            }
+        }
+    }
+
+    async pairDevice() {
+        const button = document.getElementById('remotePairButton');
+        const input = document.getElementById('remotePairingCode');
+        const error = document.getElementById('remoteAuthError');
+        let code = input.value.trim();
+        input.value = '';
+        button.disabled = true;
+        error.textContent = '';
+        try {
+            const response = await fetch('/api/auth/pair', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code }),
+                cache: 'no-store'
+            });
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.error || `Pairing failed (${response.status}).`);
+            }
+            location.reload();
+        } catch (err) {
+            error.textContent = err.message;
+            button.disabled = false;
+        } finally {
+            code = '';
+        }
+    }
+
+    async prepareEntraSignIn() {
+        const response = await fetch('/api/auth/config', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`Entra configuration returned ${response.status}`);
+        const config = await response.json();
+        if (!config.enabled || !config.clientId || !config.authority || !config.scopes?.length)
+            throw new Error('Entra authentication is not configured.');
+        if (!window.msal) {
+            await new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = '/msal-browser.min.js';
+                script.onload = resolve;
+                script.onerror = () => reject(new Error('Unable to load the sign-in library.'));
+                document.head.appendChild(script);
+            });
+        }
+        this.entraScopes = config.scopes;
+        this.entraClient = new window.msal.PublicClientApplication({
+            auth: {
+                clientId: config.clientId,
+                authority: config.authority,
+                redirectUri: `${window.location.origin}/authentication/redirect.html`
+            },
+            cache: { cacheLocation: 'memoryStorage' }
+        });
+        await this.entraClient.initialize();
+    }
+
+    async signInWithEntra() {
+        const button = document.getElementById('remoteEntraButton');
+        const error = document.getElementById('remoteAuthError');
+        button.disabled = true;
+        error.textContent = '';
+        try {
+            const result = await this.entraClient.loginPopup({ scopes: this.entraScopes });
+            if (!result.accessToken) throw new Error('Sign-in did not return an API access token.');
+            const response = await fetch('/api/auth/entra-session', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${result.accessToken}` },
+                cache: 'no-store'
+            });
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.error || `Sign-in failed (${response.status}).`);
+            }
+            location.reload();
+        } catch (err) {
+            error.textContent = err.message;
+            button.disabled = false;
         }
     }
 

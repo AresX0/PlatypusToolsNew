@@ -54,7 +54,7 @@ public class CloudflareTunnelService : IDisposable
     /// Resolves the actual path to the cloudflared executable.
     /// Checks: (1) our bundled path, (2) system PATH, (3) common install locations.
     /// </summary>
-    private static string ResolveCloudflaredPath()
+    internal static string ResolveCloudflaredPath()
     {
         // 1. Our bundled location
         if (File.Exists(CloudflaredPath))

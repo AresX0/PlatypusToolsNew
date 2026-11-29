@@ -79,7 +79,7 @@ After registration, you'll see the app overview page. **Copy these values immedi
 
 ### 2.2 Configure Redirect URIs
 
-Add the following redirect URIs:
+For the standalone Remote application, add the following redirect URIs:
 
 ```
 https://localhost:47392/authentication/login-callback
@@ -91,6 +91,21 @@ If you plan to use Cloudflare Tunnel, also add:
 ```
 https://platypus.yourdomain.com/authentication/login-callback
 ```
+
+For the embedded PlatypusTools remote server, add a **Single-page application**
+redirect URI ending in `/authentication/redirect.html` for every HTTPS origin
+you use, such as `https://localhost:47392/authentication/redirect.html` and the
+public tunnel hostname. Add `http://localhost` under **Mobile and desktop
+applications** for the native Remote Desktop client. The two applications use
+different callback paths, so keep the standalone URIs if you use both.
+
+Expose the `access_as_user` delegated scope as described below, and configure
+the embedded server under **Settings → Remote Control → Entra ID App
+Registration**. Leave API Scope ID blank to use the client ID, or enter only
+the identifier between `api://` and `/access_as_user`. Restart the remote
+server after changing its authentication settings.
+The embedded server requires the `access_as_user` delegated scope and checks
+the token's tenant issuer and signing-key issuer before creating a session.
 
 ### 2.3 Configure Token Settings
 
