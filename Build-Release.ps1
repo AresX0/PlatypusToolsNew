@@ -477,7 +477,7 @@ if ($exeVersionClean -ne $Version) {
 # Check MSI version from Product.wxs (look for Package Version specifically)
 $productWxsPath = Join-Path $ProjectRoot "PlatypusTools.Installer\Product.wxs"
 $productWxsContent = Get-Content $productWxsPath -Raw
-if ($productWxsContent -match '<Package[^>]*Version="([^"]+)"') {
+if ($productWxsContent -match '<Package\b[^>]*?\sVersion="([^"]+)"') {
     $msiVersion = $Matches[1]
     if ($msiVersion -ne $Version) {
         Write-Warning "MSI version mismatch: Expected $Version, got $msiVersion"
