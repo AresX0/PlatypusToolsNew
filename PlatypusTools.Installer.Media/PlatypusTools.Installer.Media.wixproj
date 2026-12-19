@@ -6,7 +6,7 @@
     <EnableDefaultItems>false</EnableDefaultItems>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <!-- Reuse the same publish output that the Full installer is built from. -->
-    <DefineConstants>PlatypusTools.UI.TargetDir=$(MSBuildProjectDirectory)\..\PlatypusTools.UI\bin\$(Configuration)\net10.0-windows10.0.19041.0\win-x64\</DefineConstants>
+    <DefineConstants>PlatypusTools.UI.TargetDir=$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..\PlatypusTools.UI\bin\$(Configuration)\net10.0-windows10.0.19041.0\win-x64'))</DefineConstants>
   </PropertyGroup>
 
   <!-- Publish the UI project before building the installer (idempotent if already done by Full build). -->
