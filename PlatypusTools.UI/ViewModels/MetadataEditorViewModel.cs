@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using PlatypusTools.Core.Services;
@@ -104,6 +106,7 @@ namespace PlatypusTools.UI.ViewModels
     public class MetadataEditorViewModel : BindableBase
     {
         private readonly IMetadataService _service;
+        private string? _loadedFilePath;
 
         public ObservableCollection<MetadataTag> Metadata { get; } = new();
 
@@ -116,6 +119,7 @@ namespace PlatypusTools.UI.ViewModels
                 if (_filePath != value)
                 {
                     _filePath = value; 
+                    _loadedFilePath = null;
                     OnPropertyChanged(); 
                     (LoadMetadataCommand as RelayCommand)?.RaiseCanExecuteChanged();
                     System.Windows.Input.CommandManager.InvalidateRequerySuggested();
@@ -134,7 +138,12 @@ namespace PlatypusTools.UI.ViewModels
         public bool IsLoading
         {
             get => _isLoading;
-            set { _isLoading = value; OnPropertyChanged(); }
+            set
+            {
+                _isLoading = value;
+                OnPropertyChanged();
+                System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+            }
         }
 
         // File type detection
@@ -308,6 +317,7 @@ namespace PlatypusTools.UI.ViewModels
         public ICommand BrowseFileCommand { get; }
         public ICommand LoadMetadataCommand { get; }
         public ICommand SaveMetadataCommand { get; }
+        public ICommand ExportMetadataCommand { get; }
         public ICommand ClearAllCommand { get; }
         public ICommand AddTagCommand { get; }
         public ICommand RemoveTagCommand { get; }
@@ -373,6 +383,9 @@ namespace PlatypusTools.UI.ViewModels
             BrowseFileCommand = new RelayCommand(_ => BrowseFile());
             LoadMetadataCommand = new RelayCommand(_ => LoadMetadata(), _ => !string.IsNullOrEmpty(FilePath));
             SaveMetadataCommand = new RelayCommand(_ => SaveMetadata(), _ => Metadata.Any(m => m.IsModified));
+            ExportMetadataCommand = new RelayCommand(_ => ExportMetadata(),
+                _ => !IsLoading && _loadedFilePath == FilePath && Metadata.Any());
+            Metadata.CollectionChanged += (_, _) => System.Windows.Input.CommandManager.InvalidateRequerySuggested();
             ClearAllCommand = new RelayCommand(_ => ClearAll(), _ => Metadata.Any());
             AddTagCommand = new RelayCommand(_ => AddTag());
             RemoveTagCommand = new RelayCommand(obj => RemoveTag(obj as MetadataTag));
@@ -416,6 +429,8 @@ namespace PlatypusTools.UI.ViewModels
 
         private async void LoadMetadata()
         {
+            _loadedFilePath = null;
+            System.Windows.Input.CommandManager.InvalidateRequerySuggested();
             if (string.IsNullOrEmpty(FilePath))
             {
                 StatusMessage = "Please select a file first";
@@ -448,7 +463,8 @@ namespace PlatypusTools.UI.ViewModels
 
             try
             {
-                var metadata = await _service.ReadMetadata(FilePath);
+                var loadedFilePath = FilePath;
+                var metadata = await _service.ReadMetadata(loadedFilePath);
 
                 foreach (var kvp in metadata.OrderBy(k => k.Key))
                 {
@@ -477,6 +493,7 @@ namespace PlatypusTools.UI.ViewModels
                 Version = GetTagValue(metadata, "Version", "XMP:Version");
                 Author = GetTagValue(metadata, "Author", "XMP:Author", "Creator");
 
+                _loadedFilePath = loadedFilePath;
                 StatusMessage = $"Loaded {Metadata.Count} metadata tags";
             }
             catch (Exception ex)
@@ -487,6 +504,54 @@ namespace PlatypusTools.UI.ViewModels
             {
                 IsLoading = false;
             }
+        }
+
+        private void ExportMetadata()
+        {
+            var sourceFile = _loadedFilePath;
+            if (string.IsNullOrEmpty(sourceFile) || sourceFile != FilePath || IsLoading)
+            {
+                StatusMessage = "Load metadata before exporting.";
+                return;
+            }
+
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Filter = "JSON files (*.json)|*.json",
+                FileName = $"{Path.GetFileName(sourceFile)}.metadata.json",
+                Title = "Export Metadata to JSON"
+            };
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            try
+            {
+                WriteMetadataExport(dialog.FileName, sourceFile, Metadata);
+                StatusMessage = $"Exported {Metadata.Count} metadata tags to JSON";
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Export failed: {ex.Message}";
+            }
+        }
+
+        internal static void WriteMetadataExport(string destination, string sourceFile, IEnumerable<MetadataTag> tags)
+        {
+            if (string.Equals(Path.GetFullPath(destination), Path.GetFullPath(sourceFile), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The export file cannot be the source file.");
+
+            var export = new
+            {
+                SourceFile = sourceFile,
+                Metadata = tags.Select(tag => new { tag.Key, tag.Value }).ToArray()
+            };
+            var json = JsonSerializer.Serialize(export, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+            File.WriteAllText(destination, json);
         }
 
         private string GetTagValue(Dictionary<string, string> metadata, params string[] tagNames)
